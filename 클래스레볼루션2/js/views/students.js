@@ -554,28 +554,39 @@ function rectPairOverlaps(a, b, pad = 0) {
   return a.x1 < b.x2 + pad && a.x2 + pad > b.x1 && a.y1 < b.y2 + pad && a.y2 + pad > b.y1;
 }
 
-/** 두 모둠의 활성 셀 영역끼리 충돌하는지 검사 (6px 외톨이 짝 맞물림은 충돌 아님 — 5px 미만 침범 시만 충돌) */
-function doGroupCellsCollide(a, b) {
+/** 두 모둠의 활성 셀 영역끼리 충돌하는지 검사
+ * - cellThreshold === 'half': 드래그 중 학생카드를 절반(약 45%) 이상 침범했을 때만 밀어내기 발동
+ * - cellThreshold === 'strict': 드롭 확정 시 실제 학생카드끼리 겹침(6px 외톨이 짝 맞물림은 허용) 해소
+ */
+function doGroupCellsCollide(a, b, cellThreshold = 'strict') {
   const cellsA = getGroupActiveCellRects(a);
   const cellsB = getGroupActiveCellRects(b);
-  const cellPad = SEAT_GAP - 1.5; // 4.5px -> 정확히 6px 간격 맞물림은 허용, 그보다 침범하면 충돌
   for (const ca of cellsA) {
     for (const cb of cellsB) {
-      if (rectPairOverlaps(ca, cb, cellPad)) return true;
+      const ovW = Math.min(ca.x2, cb.x2) - Math.max(ca.x1, cb.x1);
+      const ovH = Math.min(ca.y2, cb.y2) - Math.max(ca.y1, cb.y1);
+      if (cellThreshold === 'half') {
+        if (ovW >= SEAT_W * 0.45 && ovH >= SEAT_H * 0.45) return true;
+      } else {
+        // 6px 맞물림은 ovW <= -6 또는 ovH <= -6 이므로 통과, 실제로 4px 이상 가까워지거나 겹칠 때만 충돌
+        if (ovW > -(SEAT_GAP - 2) && ovH > -(SEAT_GAP - 2)) return true;
+      }
     }
   }
   return false;
 }
 
-/** 모둠의 라벨 사각형이 상대 모둠의 활성 셀 또는 라벨과 겹치는지 검사 */
+/** 모둠의 라벨 사각형이 상대 모둠의 활성 셀 또는 라벨 내부로 실제 파고들어 겹치는지 검사
+ * - 라벨끼리 딱 맞닿는 것(0px 간격 또는 3px 테두리 공유)은 허용하고, 내부로 4px 이상 침범할 때만 겹침 판정
+ */
 function doesLabelCollideWithOther(box, side, other) {
   const lbl = getGroupLabelMetrics(box, side);
   const otherCells = getGroupActiveCellRects(other);
   for (const c of otherCells) {
-    if (rectPairOverlaps(lbl, c, 2)) return true;
+    if (rectPairOverlaps(lbl, c, -2)) return true;
   }
   const otherLbl = getGroupLabelMetrics(other);
-  if (rectPairOverlaps(lbl, otherLbl, 2)) return true;
+  if (rectPairOverlaps(lbl, otherLbl, -4)) return true;
   return false;
 }
 
@@ -584,7 +595,8 @@ function doesLabelCollideWithOther(box, side, other) {
  * - 셀끼리 안 겹치고 라벨만 겹치면 모둠을 밀지 않고 라벨을 반대 변으로 자동 이동
  * - anchorIds: 문자열 1개 또는 배열(다중 선택 모둠 일괄 이동 시 고정 앵커 집합)
  */
-function resolveBoxCollisions(boxes, anchorIdOrIds, axisHint = 'auto') {
+function resolveBoxCollisions(boxes, anchorIdOrIds, axisHint = 'auto', opts = {}) {
+  const cellThreshold = opts.cellThreshold || 'strict';
   const result = boxes.map((b) => ({ ...b }));
   const anchorList = Array.isArray(anchorIdOrIds) ? anchorIdOrIds : [anchorIdOrIds];
   const fixedAnchors = new Set(anchorList);
@@ -600,7 +612,7 @@ function resolveBoxCollisions(boxes, anchorIdOrIds, axisHint = 'auto') {
     for (const b of result) {
       if (b.id === a.id || fixedAnchors.has(b.id)) continue;
 
-      const cellsCollide = doGroupCellsCollide(a, b);
+      const cellsCollide = doGroupCellsCollide(a, b, cellThreshold);
       const aLblHit = !cellsCollide && doesLabelCollideWithOther(a, a.labelSide, b);
       const bLblHit = !cellsCollide && doesLabelCollideWithOther(b, b.labelSide, a);
 
@@ -630,6 +642,8 @@ function resolveBoxCollisions(boxes, anchorIdOrIds, axisHint = 'auto') {
         if (resolvedByFlip) continue;
       }
 
+      // 드래그 중(half 모드)에는 라벨만 살짝 스친 것으로 모둠을 밀지 않고, 학생카드를 절반 이상 침범할 때만 밀어냄
+      if (cellThreshold === 'half' && !cellsCollide) continue;
       if (!cellsCollide && !aLblHit && !bLblHit) continue;
 
       // 2) 실제 셀 충돌 또는 위·아래 라벨 모두 막힌 경우에만 모둠 밀기
@@ -2547,6 +2561,8 @@ function computeMagneticSnap(dragX, dragY, dragW, dragH, otherBoxes, dragBoxMeta
     const xTargets = [
       { val: o.x, line: o.x },
       { val: o.x + o.w - dragW, line: o.x + o.w },
+      { val: o.x + o.w, line: o.x + o.w },
+      { val: o.x - dragW, line: o.x },
       { val: o.x + o.w + GROUP_GAP_X, line: o.x + o.w + GROUP_GAP_X },
       { val: o.x - dragW - GROUP_GAP_X, line: o.x - GROUP_GAP_X },
       { val: o.x + (o.w - dragW) / 2, line: o.x + o.w / 2 },
@@ -2570,6 +2586,11 @@ function computeMagneticSnap(dragX, dragY, dragW, dragH, otherBoxes, dragBoxMeta
     const yTargets = [
       { val: o.y, line: o.y },
       { val: o.y + o.h - dragH, line: o.y + o.h },
+      // 그룹 라벨끼리(또는 외곽 변끼리) 0px로 딱 맞닿는 스냅 타겟
+      { val: o.y + o.h, line: o.y + o.h },
+      { val: o.y - dragH, line: o.y },
+      { val: o.y + o.h - GROUP_BORDER, line: o.y + o.h - GROUP_BORDER },
+      { val: o.y - dragH + GROUP_BORDER, line: o.y + GROUP_BORDER },
       { val: o.y + o.h + GROUP_GAP_Y, line: o.y + o.h + GROUP_GAP_Y },
       { val: o.y - dragH - GROUP_GAP_Y, line: o.y - GROUP_GAP_Y },
       { val: o.y + (o.h - dragH) / 2, line: o.y + o.h / 2 },
@@ -2657,13 +2678,13 @@ function startGroupDrag(ev, groupId, canvas, baseBoxes) {
     const finalDx = Math.max(CANVAS_PAD - minOrigX, snap.x - orig.x);
     const finalDy = Math.max(CANVAS_PAD - minOrigY, snap.y - orig.y);
 
-    // 틈새 삽입 & 라벨 자동 회피 실시간 계산
+    // 드래그 중: 학생카드를 절반 이상 침범했을 때만 밀어내기 발동 (라벨끼리 붙이거나 스냅할 때 안 도망감)
     const candidate = baseBoxes.map((b) => (
       movingSet.has(b.id)
         ? { ...b, x: Math.max(CANVAS_PAD, Math.round(b.x + finalDx)), y: Math.max(CANVAS_PAD, Math.round(b.y + finalDy)) }
         : { ...b }
     ));
-    latestBoxes = resolveBoxCollisions(candidate, movingIds, 'auto');
+    latestBoxes = resolveBoxCollisions(candidate, movingIds, 'auto', { cellThreshold: 'half' });
 
     for (const b of latestBoxes) {
       const el = canvas.querySelector(`[data-group-box="${b.id}"]`);
@@ -2685,8 +2706,11 @@ function startGroupDrag(ev, groupId, canvas, baseBoxes) {
     renderSnapGuides(canvas, null, null);
     if (!moved) return;
 
+    // 드롭 확정 시 실제 학생카드끼리 겹친 경우만 깔끔하게 정리 (6px 맞물림 · 라벨 맞닿음은 그대로 유지)
+    const committedBoxes = resolveBoxCollisions(latestBoxes, movingIds, 'auto', { cellThreshold: 'strict' });
+
     await store.update((s) => {
-      latestBoxes.forEach((b) => {
+      committedBoxes.forEach((b) => {
         const g = s.groups.find((x) => x.id === b.id);
         if (g) {
           g.x = b.x;
