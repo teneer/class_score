@@ -3,9 +3,43 @@
 import { store, todayIso, uid } from '../store.js';
 import { openScoreComposer, showToast, escapeHtml, escapeAttr } from '../effects.js';
 import { playSound } from '../audio.js';
-import { toggleSelfCheckValue } from './whiteboard.js';
 import { applyCyberActionToStudents } from './cyber.js';
 import { isCloudConnected, syncTeacherStateToCloud } from '../cloud-sync.js';
+
+/** 셀프 체크 변경 시 기존 체크표(checklist) 항목에도 양방향 동기화 */
+export async function toggleSelfCheckValue(checkId, studentId) {
+  let soundKey = 'tick';
+  await store.update((s) => {
+    const sc = (s.selfChecks || []).find((x) => x.id === checkId);
+    if (!sc) return;
+    if (!sc.entries) sc.entries = {};
+    if (sc.mode === 'count') {
+      const target = Math.max(1, Number(sc.targetCount) || 5);
+      const cur = Number(sc.entries[studentId]) || 0;
+      const next = cur >= target ? 0 : cur + 1;
+      sc.entries[studentId] = next;
+      soundKey = next >= target ? 'pickResult' : next === 0 ? 'cardFlip' : 'tick';
+    } else {
+      const next = !Boolean(sc.entries[studentId]);
+      sc.entries[studentId] = next;
+      soundKey = next ? 'confirm' : 'cardFlip';
+    }
+
+    const linkedId = sc.linkedChecklistItemId || sc.linkedChecklistId;
+    if (linkedId) {
+      const today = todayIso();
+      if (!s.checklist.entriesByDate[today]) s.checklist.entriesByDate[today] = {};
+      const key = `${studentId}::${linkedId}`;
+      if (sc.mode === 'count') {
+        const val = Number(sc.entries[studentId]) || 0;
+        s.checklist.entriesByDate[today][key] = val > 0 ? String(val) : '';
+      } else {
+        s.checklist.entriesByDate[today][key] = Boolean(sc.entries[studentId]);
+      }
+    }
+  });
+  playSound(soundKey);
+}
 
 let currentDate = todayIso();
 let pickedStudentIds = new Set();

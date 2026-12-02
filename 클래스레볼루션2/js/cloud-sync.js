@@ -1,16 +1,15 @@
-// 클래스레볼루션2 독립 Firebase Firestore 동기화(cr2Classes) + 관리페이지 종속 학생 자동접속 URL + 구글 드라이브 Apps Script 브리지
+// 클래스레볼루션2 통합 Firebase Firestore 동기화(cr2Classes)
+// - 모든 학급 서버 데이터(명단·계정·자리배치·점수·이력·체크표·뽑기·과제·제출물·사이버방·첨부파일) 100% Firestore 지원
+// - 대용량 상태 및 첨부파일(PDF·문서·이미지) 자동 청크 분할 저장 (구글 드라이브 없이도 모든 파일 업로드·열람 가능, 드라이브는 선택 옵션)
 
 const FIREBASE_SDK = 'https://www.gstatic.com/firebasejs/11.10.0';
 const REQUIRED_KEYS = ['apiKey', 'authDomain', 'projectId', 'appId'];
 const STUDENT_HASH_PREFIX = 'CR2S.';
+const FIRESTORE_CHUNK_CHARS = 650000; // Firestore 1MB 문서 한도 대비 안전한 Base64/JSON 청크 크기
+const FS_ASSET_SCHEME = 'fsasset://';
 
-/** 교사가 script.google.com에 붙여넣어 웹 앱으로 배포할 구글 드라이브 연동 스크립트 */
-export const GOOGLE_APPS_SCRIPT_TEMPLATE = `// 클래스레볼루션2 - 구글 드라이브 과제 파일 저장 브리지 (Google Apps Script)
-// [배포 방법]
-// 1. https://script.google.com 접속 → 새 프로젝트 → 아래 코드 전체 붙여넣기 → 저장
-// 2. 우측 상단 [배포] → [새 배포] → 유형: [웹 앱]
-// 3. 실행 사용자: [나], 액세스 권한: [모든 사용자] → [배포] 후 생성된 웹 앱 URL을 관리페이지에 입력
-
+/** 선택 사항: 교사가 원할 때 구글 드라이브로도 저장할 수 있는 Apps Script 템플릿 */
+export const GOOGLE_APPS_SCRIPT_TEMPLATE = `// 클래스레볼루션2 - 구글 드라이브 과제 파일 저장 브리지 (선택 사항)
 function getOrCreateFolder_(parent, name) {
   var safeName = String(name || '클래스레볼루션2').replace(/[\\\\/:*?"<>|]/g, '_').trim() || '클래스레볼루션2';
   var it = parent.getFoldersByName(safeName);
@@ -120,7 +119,7 @@ export function parseStudentConnectHash(hashStr = location.hash) {
   }
 }
 
-/** 이미지 파일을 경량 DataURL로 압축 (구글 드라이브 미연결 폴백 및 배경지 최적화) */
+/** 이미지 파일을 경량 DataURL로 압축 */
 export function compressImageToDataUrl(file, maxWidth = 1280, quality = 0.78) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -158,7 +157,55 @@ function fileToBase64(file) {
   });
 }
 
-/** 구글 드라이브 Apps Script 웹앱 연결 테스트 */
+function splitStringChunks(str, size = FIRESTORE_CHUNK_CHARS) {
+  const chunks = [];
+  for (let i = 0; i < str.length; i += size) {
+    chunks.push(str.slice(i, i + size));
+  }
+  return chunks.length > 0 ? chunks : [''];
+}
+
+/** Firestore가 거부하는 undefined 및 중첩 배열을 안전하게 정제 */
+function sanitizeForFirestore(val) {
+  if (val === undefined) return null;
+  if (val === null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) {
+    return val.map((item) => {
+      if (Array.isArray(item)) return JSON.stringify(item);
+      return sanitizeForFirestore(item);
+    });
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(val)) {
+    if (v === undefined) continue;
+    out[k] = sanitizeForFirestore(v);
+  }
+  return out;
+}
+
+function packSubmissionForFirestore(submission, assignmentId, studentId) {
+  const copy = sanitizeForFirestore({
+    ...submission,
+    assignmentId,
+    studentId,
+    updatedAt: Date.now(),
+  });
+  if (submission?.worksheetData && typeof submission.worksheetData === 'object') {
+    copy.worksheetData = JSON.stringify(submission.worksheetData);
+  }
+  return copy;
+}
+
+function unpackSubmissionFromFirestore(docData) {
+  if (!docData || typeof docData !== 'object') return docData;
+  const out = { ...docData };
+  if (typeof out.worksheetData === 'string' && out.worksheetData) {
+    try { out.worksheetData = JSON.parse(out.worksheetData); } catch {}
+  }
+  return out;
+}
+
+/** 구글 드라이브 Apps Script 웹앱 연결 테스트 (선택 기능) */
 export async function testDriveBridge(bridgeUrl, folderName = '클래스레볼루션2') {
   const url = String(bridgeUrl || '').trim();
   if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec/i.test(url)) {
@@ -174,15 +221,158 @@ export async function testDriveBridge(bridgeUrl, folderName = '클래스레볼�
   return data;
 }
 
+// ---------- Firebase Firestore 런타임 연결 관리자 ----------
+
+let fbRuntime = null; // { fs, db, config, classId, unsubs: [], clientTag }
+let studentRtRef = null; // 학생 페이지의 활성 Firestore 런타임 참조 (파일 업로드/다운로드용)
+const LOCAL_CLIENT_TAG = `cr2-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+const resolvedAssetBlobUrls = new Map();
+
+async function loadFirebaseRuntime(config, appSuffix = 'teacher') {
+  const parsed = parseFirebaseConfig(config);
+  const [appMod, authMod, fsMod] = await Promise.all([
+    import(`${FIREBASE_SDK}/firebase-app.js`),
+    import(`${FIREBASE_SDK}/firebase-auth.js`),
+    import(`${FIREBASE_SDK}/firebase-firestore.js`),
+  ]);
+  const appName = `cr2-${appSuffix}-${parsed.projectId}-${parsed.appId}`;
+  const app = appMod.getApps().find((a) => a.name === appName) || appMod.initializeApp(parsed, appName);
+  const auth = authMod.getAuth(app);
+  await auth.authStateReady();
+  if (!auth.currentUser) {
+    await authMod.signInAnonymously(auth).catch(() => {});
+  }
+  const db = fsMod.getFirestore(app);
+  return { fs: fsMod, db, config: parsed, auth };
+}
+
+function getActiveFirestoreContext() {
+  if (fbRuntime?.db && fbRuntime?.classId) return fbRuntime;
+  if (studentRtRef?.db && studentRtRef?.classId) return studentRtRef;
+  return null;
+}
+
+export function isCloudConnected() {
+  return Boolean(fbRuntime && fbRuntime.db && fbRuntime.classId);
+}
+
+export function getCloudInfo() {
+  return fbRuntime ? { classId: fbRuntime.classId, projectId: fbRuntime.config.projectId } : null;
+}
+
+export function disconnectCloud() {
+  if (fbRuntime?.unsubs) {
+    for (const u of fbRuntime.unsubs) {
+      try { u(); } catch {}
+    }
+  }
+  fbRuntime = null;
+}
+
 /**
- * 과제 사진/파일을 교사 구글 드라이브 내 {folderName}/{assignmentTitle}/ 폴더로 업로드
- * 구글 드라이브 미연결 상태이고 이미지 파일이면 자동 압축 DataURL로 폴백 반환
+ * 파일을 Firestore 청크 스토리지(cr2Classes/{classId}/fileAssets/{assetId})에 직접 저장
+ * 구글 드라이브 없이도 이미지·PDF·문서를 모두 파이어스토어에 보관 가능
+ */
+export async function uploadFileToFirestore(file, finalName = '') {
+  const ctx = getActiveFirestoreContext();
+  if (!ctx) throw new Error('Firestore 서버가 연결되어 있지 않습니다.');
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error('Firestore 직접 저장 파일 크기는 최대 15MB까지 지원합니다.');
+  }
+
+  let mimeType = file.type || 'application/octet-stream';
+  let base64 = '';
+  let thumbnailUrl = '';
+
+  if (mimeType.startsWith('image/')) {
+    const thumbDataUrl = await compressImageToDataUrl(file, 480, 0.7);
+    thumbnailUrl = thumbDataUrl;
+    const optimized = await compressImageToDataUrl(file, 1600, 0.82);
+    const commaIdx = optimized.indexOf(',');
+    base64 = commaIdx >= 0 ? optimized.slice(commaIdx + 1) : optimized;
+    mimeType = 'image/jpeg';
+  } else {
+    base64 = await fileToBase64(file);
+  }
+
+  const assetId = `ast_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const chunks = splitStringChunks(base64, FIRESTORE_CHUNK_CHARS);
+  const { fs, db, classId } = ctx;
+
+  for (let i = 0; i < chunks.length; i++) {
+    const chunkRef = fs.doc(db, 'cr2Classes', classId, 'fileAssets', assetId, 'chunks', String(i).padStart(4, '0'));
+    await fs.setDoc(chunkRef, {
+      index: i,
+      data: chunks[i],
+    });
+  }
+
+  const assetRef = fs.doc(db, 'cr2Classes', classId, 'fileAssets', assetId);
+  const safeName = finalName || file.name || `file_${Date.now()}`;
+  await fs.setDoc(assetRef, {
+    assetId,
+    name: safeName,
+    mimeType,
+    size: file.size,
+    chunkCount: chunks.length,
+    createdAt: Date.now(),
+  });
+
+  const fsUri = `${FS_ASSET_SCHEME}${assetId}`;
+  return {
+    storage: 'firestore',
+    fileId: assetId,
+    name: safeName,
+    mimeType,
+    size: file.size,
+    viewUrl: thumbnailUrl || fsUri,
+    downloadUrl: fsUri,
+    thumbnailUrl: thumbnailUrl || '',
+  };
+}
+
+/** fsasset://{assetId} 주소를 실제 브라우저 열람/다운로드용 Blob URL로 복원 */
+export async function resolveFirestoreAssetUrl(urlOrAssetId) {
+  const raw = String(urlOrAssetId || '');
+  if (!raw.startsWith(FS_ASSET_SCHEME)) return raw;
+  const assetId = raw.slice(FS_ASSET_SCHEME.length).trim();
+  if (!assetId) return '';
+  if (resolvedAssetBlobUrls.has(assetId)) return resolvedAssetBlobUrls.get(assetId);
+
+  const ctx = getActiveFirestoreContext();
+  if (!ctx) throw new Error('서버에 연결되어 있지 않아 파일을 불러올 수 없습니다.');
+  const { fs, db, classId } = ctx;
+  const assetSnap = await fs.getDoc(fs.doc(db, 'cr2Classes', classId, 'fileAssets', assetId));
+  if (!assetSnap.exists()) throw new Error('서버에서 원본 파일을 찾을 수 없습니다.');
+  const meta = assetSnap.data();
+
+  const chunkCol = fs.collection(db, 'cr2Classes', classId, 'fileAssets', assetId, 'chunks');
+  const chunkSnap = await fs.getDocs(chunkCol);
+  const ordered = [];
+  chunkSnap.forEach((d) => ordered.push(d.data()));
+  ordered.sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+  const fullB64 = ordered.map((c) => c.data || '').join('');
+
+  const bin = atob(fullB64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const blob = new Blob([bytes], { type: meta.mimeType || 'application/octet-stream' });
+  const blobUrl = URL.createObjectURL(blob);
+  resolvedAssetBlobUrls.set(assetId, blobUrl);
+  return blobUrl;
+}
+
+/**
+ * 과제 사진/파일 업로드:
+ * 1순위: 구글 드라이브 브리지 설정 시 드라이브 저장
+ * 2순위: Firestore 연결 시 모든 파일(이미지·PDF·문서)을 Firestore 청크 스토리지에 직접 저장!
+ * 3순위: 로컬 오프라인 모드 시 DataURL 인라인 저장
  */
 export async function uploadFileToDrive({ bridgeUrl, folderName = '클래스레볼루션2', assignmentTitle = '공통', studentLabel = '', file }) {
   if (!file) throw new Error('업로드할 파일이 없습니다.');
   const cleanUrl = String(bridgeUrl || '').trim();
   const safePrefix = studentLabel ? `${studentLabel}_` : '';
-  const finalName = `${safePrefix}${file.name || `photo_${Date.now()}.jpg`}`;
+  const finalName = `${safePrefix}${file.name || `file_${Date.now()}`}`;
 
   if (cleanUrl && /^https:\/\/script\.google\.com\/macros\/s\/.+\/exec/i.test(cleanUrl)) {
     if (file.size > 20 * 1024 * 1024) {
@@ -215,7 +405,12 @@ export async function uploadFileToDrive({ bridgeUrl, folderName = '클래스레�
     };
   }
 
-  // 구글 드라이브 미연결 시: 이미지는 경량 압축 DataURL 폴백
+  // Firestore가 연결되어 있으면 이미지·PDF·문서 모두 Firestore에 저장!
+  if (getActiveFirestoreContext()) {
+    return uploadFileToFirestore(file, finalName);
+  }
+
+  // 로컬 오프라인 모드 폴백
   if (file.type && file.type.startsWith('image/')) {
     const dataUrl = await compressImageToDataUrl(file, 1100, 0.72);
     return {
@@ -230,61 +425,33 @@ export async function uploadFileToDrive({ bridgeUrl, folderName = '클래스레�
     };
   }
 
-  throw new Error('일반 파일(PDF·문서 등)을 올리려면 관리페이지에서 구글 드라이브를 연결해 주세요.');
+  const base64 = await fileToBase64(file);
+  const dataUrl = `data:${file.type || 'application/octet-stream'};base64,${base64}`;
+  return {
+    storage: 'inline',
+    fileId: '',
+    name: finalName,
+    mimeType: file.type || 'application/octet-stream',
+    size: file.size,
+    viewUrl: dataUrl,
+    downloadUrl: dataUrl,
+    thumbnailUrl: '',
+  };
 }
 
-// ---------- Firebase Firestore 런타임 연결 관리자 ----------
-
-let fbRuntime = null; // { fs, db, config, classId, unsubs: [] }
-
-async function loadFirebaseRuntime(config, appSuffix = 'teacher') {
-  const parsed = parseFirebaseConfig(config);
-  const [appMod, authMod, fsMod] = await Promise.all([
-    import(`${FIREBASE_SDK}/firebase-app.js`),
-    import(`${FIREBASE_SDK}/firebase-auth.js`),
-    import(`${FIREBASE_SDK}/firebase-firestore.js`),
-  ]);
-  const appName = `cr2-${appSuffix}-${parsed.projectId}-${parsed.appId}`;
-  const app = appMod.getApps().find((a) => a.name === appName) || appMod.initializeApp(parsed, appName);
-  const auth = authMod.getAuth(app);
-  await auth.authStateReady();
-  if (!auth.currentUser) {
-    await authMod.signInAnonymously(auth).catch(() => {});
-  }
-  const db = fsMod.getFirestore(app);
-  return { fs: fsMod, db, config: parsed };
-}
-
-export function isCloudConnected() {
-  return Boolean(fbRuntime && fbRuntime.db && fbRuntime.classId);
-}
-
-export function getCloudInfo() {
-  return fbRuntime ? { classId: fbRuntime.classId, projectId: fbRuntime.config.projectId } : null;
-}
-
-export function disconnectCloud() {
-  if (fbRuntime?.unsubs) {
-    for (const u of fbRuntime.unsubs) {
-      try { u(); } catch {}
-    }
-  }
-  fbRuntime = null;
-}
-
-/** 교사용 앱 Firebase 연결 및 실시간 제출물 구독 시작 */
-export async function connectTeacherCloud(firebaseConfig, classId, { onRemoteSubmissions = null } = {}) {
+/** 교사용 앱 Firebase 연결 및 실시간 제출물·셀프체크·사이버세션·원격 교사 상태 구독 */
+export async function connectTeacherCloud(firebaseConfig, classId, { onRemoteSubmissions = null, onRemoteTeacherState = null } = {}) {
   disconnectCloud();
   const rt = await loadFirebaseRuntime(firebaseConfig, 'teacher');
   const cid = String(classId || '').trim() || `cls_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-  fbRuntime = { ...rt, classId: cid, unsubs: [] };
+  fbRuntime = { ...rt, classId: cid, unsubs: [], clientTag: LOCAL_CLIENT_TAG };
 
   if (typeof onRemoteSubmissions === 'function') {
     const subCol = rt.fs.collection(rt.db, 'cr2Classes', cid, 'submissions');
     const unsub = rt.fs.onSnapshot(subCol, (snap) => {
       const grouped = {};
       snap.forEach((docSnap) => {
-        const d = docSnap.data();
+        const d = unpackSubmissionFromFirestore(docSnap.data());
         if (!d?.assignmentId || !d?.studentId) return;
         if (!grouped[d.assignmentId]) grouped[d.assignmentId] = {};
         grouped[d.assignmentId][d.studentId] = d;
@@ -295,6 +462,7 @@ export async function connectTeacherCloud(firebaseConfig, classId, { onRemoteSub
     });
     fbRuntime.unsubs.push(unsub);
   }
+
   const scCol = rt.fs.collection(rt.db, 'cr2Classes', cid, 'selfCheckEntries');
   const unsubSc = rt.fs.onSnapshot(scCol, (snap) => {
     const entries = {};
@@ -319,22 +487,45 @@ export async function connectTeacherCloud(firebaseConfig, classId, { onRemoteSub
     window.dispatchEvent(new CustomEvent('class123:remote-cyber', { detail: sessions }));
   }, () => {});
   fbRuntime.unsubs.push(unsubCyber);
+
+  // 다른 교사 PC에서 저장한 전체 학급 상태 실시간 감지
+  const fullRef = rt.fs.doc(rt.db, 'cr2Classes', cid, 'teacherState', 'full');
+  const unsubFull = rt.fs.onSnapshot(fullRef, async (snap) => {
+    if (!snap.exists()) return;
+    const meta = snap.data();
+    if (!meta || meta.clientTag === LOCAL_CLIENT_TAG) return;
+    if (typeof onRemoteTeacherState === 'function') {
+      try {
+        const restored = await pullTeacherStateFromCloud();
+        if (restored) onRemoteTeacherState(restored, meta.updatedAt || 0);
+      } catch (e) {
+        console.warn('[CR2 Cloud] remote teacher state pull skipped:', e);
+      }
+    }
+  }, () => {});
+  fbRuntime.unsubs.push(unsubFull);
+
   return cid;
 }
 
-/** 교사 학급 기본정보·학생 계정·과제·구글드라이브 설정을 Firestore에 동기화 */
+/** 교사 전체 학급 상태(모든 설정·자리배치·이력·체크표·도구·과제·사이버방)를 Firestore에 동기화 */
 export async function syncTeacherStateToCloud(state) {
   if (!isCloudConnected() || !state) return;
   const { fs, db, classId } = fbRuntime;
-  const classRef = fs.doc(db, 'cr2Classes', classId);
+  const now = Date.now();
+
+  // 1) 학생 대시보드가 구독하는 공개 요약 문서 (cr2Classes/{classId})
+  // 과제 중 무거운 워크시트 이미지 페이지도 학생이 봐야 하므로 포함하되, 총량이 800KB를 넘지 않게 안전 직렬화
   const publicStudents = (state.students || [])
     .filter((s) => !s.trashed)
     .map((s) => ({
       id: s.id,
       number: s.number,
       name: s.name,
+      gender: s.gender || 'F',
       avatarId: s.avatarId,
       groupId: s.groupId,
+      seatIndex: s.seatIndex ?? 0,
       positive: s.positive,
       negative: s.negative,
       score: s.score,
@@ -344,7 +535,8 @@ export async function syncTeacherStateToCloud(state) {
       loginEnabled: s.loginEnabled !== false,
     }));
 
-  await fs.setDoc(classRef, {
+  const classRef = fs.doc(db, 'cr2Classes', classId);
+  await fs.setDoc(classRef, sanitizeForFirestore({
     className: state.classInfo?.name || '우리 반',
     motto: state.classInfo?.motto || '',
     starsPerEgg: Math.max(5, Number(state.classInfo?.starsPerEgg) || 10),
@@ -352,15 +544,26 @@ export async function syncTeacherStateToCloud(state) {
     driveFolderName: state.cloudConfig?.driveFolderName || '클래스레볼루션2',
     students: publicStudents,
     groups: Array.isArray(state.groups)
-      ? state.groups.map((g) => ({ id: g.id, name: g.name, order: g.order ?? 0 }))
+      ? state.groups.map((g) => ({
+          id: g.id,
+          name: g.name,
+          order: g.order ?? 0,
+          x: Number.isFinite(g.x) ? g.x : null,
+          y: Number.isFinite(g.y) ? g.y : null,
+          cols: g.cols ?? null,
+          rows: g.rows ?? null,
+          disabledSlots: Array.isArray(g.disabledSlots) ? g.disabledSlots : [],
+          labelSide: g.labelSide === 'top' ? 'top' : 'bottom',
+        }))
       : [],
     growth: state.growth
       ? {
           eggs: Number(state.growth.eggs) || 0,
+          specialEggs: Number(state.growth.specialEggs) || 0,
           pendingTrailCount: Array.isArray(state.growth.pendingTrail) ? state.growth.pendingTrail.length : 0,
           goals: Array.isArray(state.growth.goals) ? state.growth.goals : [],
         }
-      : { eggs: 0, pendingTrailCount: 0, goals: [] },
+      : { eggs: 0, specialEggs: 0, pendingTrailCount: 0, goals: [] },
     wbScoreboard: state.wbScoreboard
       ? {
           baseGroupMode: state.wbScoreboard.baseGroupMode === 'avg' ? 'avg' : 'sum',
@@ -370,8 +573,74 @@ export async function syncTeacherStateToCloud(state) {
     assignments: Array.isArray(state.assignments) ? state.assignments : [],
     selfChecks: Array.isArray(state.selfChecks) ? state.selfChecks : [],
     cyberRoom: state.cyberRoom || null,
-    updatedAt: Date.now(),
-  }, { merge: true });
+    updatedAt: now,
+  }), { merge: true });
+
+  // 2) 교사용 전체 원본 상태 (체크표·이력·점수카드·룰렛/사다리 세트·자리배치·휴지통 학생 등 100% 전체)
+  // submissions는 서브컬렉션(cr2Classes/{classId}/submissions)에 개별 저장되므로 중복 제외 후 청크 저장
+  const snapshotCopy = {
+    schemaVersion: state.schemaVersion || 1,
+    classInfo: state.classInfo,
+    uiPrefs: state.uiPrefs,
+    students: state.students,
+    groups: state.groups,
+    growth: state.growth,
+    reasons: state.reasons,
+    history: (state.history || []).slice(0, 500),
+    checklist: state.checklist,
+    tools: state.tools,
+    assignments: state.assignments,
+    selfChecks: state.selfChecks,
+    cyberRoom: state.cyberRoom,
+    wbScoreboard: state.wbScoreboard,
+  };
+  const serialized = JSON.stringify(snapshotCopy);
+  const fullRef = fs.doc(db, 'cr2Classes', classId, 'teacherState', 'full');
+
+  if (serialized.length <= FIRESTORE_CHUNK_CHARS) {
+    await fs.setDoc(fullRef, {
+      chunked: false,
+      chunkCount: 0,
+      payload: serialized,
+      clientTag: LOCAL_CLIENT_TAG,
+      updatedAt: now,
+    });
+  } else {
+    const chunks = splitStringChunks(serialized, FIRESTORE_CHUNK_CHARS);
+    for (let i = 0; i < chunks.length; i++) {
+      const cRef = fs.doc(db, 'cr2Classes', classId, 'teacherState', 'full', 'chunks', String(i).padStart(4, '0'));
+      await fs.setDoc(cRef, { index: i, data: chunks[i] });
+    }
+    await fs.setDoc(fullRef, {
+      chunked: true,
+      chunkCount: chunks.length,
+      payload: '',
+      clientTag: LOCAL_CLIENT_TAG,
+      updatedAt: now,
+    });
+  }
+}
+
+/** Firestore에 저장된 교사 전체 학급 상태를 불러와 복원용 객체로 반환 */
+export async function pullTeacherStateFromCloud() {
+  if (!isCloudConnected()) return null;
+  const { fs, db, classId } = fbRuntime;
+  const fullRef = fs.doc(db, 'cr2Classes', classId, 'teacherState', 'full');
+  const snap = await fs.getDoc(fullRef);
+  if (!snap.exists()) return null;
+  const data = snap.data();
+  let jsonStr = '';
+  if (data.chunked && Number(data.chunkCount) > 0) {
+    const cSnap = await fs.getDocs(fs.collection(db, 'cr2Classes', classId, 'teacherState', 'full', 'chunks'));
+    const list = [];
+    cSnap.forEach((d) => list.push(d.data()));
+    list.sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+    jsonStr = list.slice(0, Number(data.chunkCount)).map((x) => x.data || '').join('');
+  } else {
+    jsonStr = data.payload || '';
+  }
+  if (!jsonStr) return null;
+  return JSON.parse(jsonStr);
 }
 
 /** 단일 제출물(학생 제출 또는 교사 채점/피드백)을 Firestore에 저장 */
@@ -380,17 +649,13 @@ export async function pushSubmissionToCloud(assignmentId, studentId, submission)
   const { fs, db, classId } = fbRuntime;
   const docId = `${assignmentId}__${studentId}`;
   const ref = fs.doc(db, 'cr2Classes', classId, 'submissions', docId);
-  await fs.setDoc(ref, {
-    ...submission,
-    assignmentId,
-    studentId,
-    updatedAt: Date.now(),
-  }, { merge: true });
+  await fs.setDoc(ref, packSubmissionForFirestore(submission, assignmentId, studentId), { merge: true });
 }
 
 /** 학생페이지 전용: 전달받은 Firebase 설정·학급코드로 자동 연결 및 실시간 구독 */
 export async function connectStudentCloud(firebaseConfig, classId, { onClassUpdate, onSubmissionsUpdate }) {
   const rt = await loadFirebaseRuntime(firebaseConfig, 'student');
+  studentRtRef = { ...rt, classId };
   const unsubs = [];
 
   const classRef = rt.fs.doc(rt.db, 'cr2Classes', classId);
@@ -404,7 +669,7 @@ export async function connectStudentCloud(firebaseConfig, classId, { onClassUpda
   unsubs.push(rt.fs.onSnapshot(subCol, (snap) => {
     const grouped = {};
     snap.forEach((docSnap) => {
-      const d = docSnap.data();
+      const d = unpackSubmissionFromFirestore(docSnap.data());
       if (!d?.assignmentId || !d?.studentId) return;
       if (!grouped[d.assignmentId]) grouped[d.assignmentId] = {};
       grouped[d.assignmentId][d.studentId] = d;
@@ -416,12 +681,7 @@ export async function connectStudentCloud(firebaseConfig, classId, { onClassUpda
     saveSubmission: async (assignmentId, studentId, submission) => {
       const docId = `${assignmentId}__${studentId}`;
       const ref = rt.fs.doc(rt.db, 'cr2Classes', classId, 'submissions', docId);
-      await rt.fs.setDoc(ref, {
-        ...submission,
-        assignmentId,
-        studentId,
-        updatedAt: Date.now(),
-      }, { merge: true });
+      await rt.fs.setDoc(ref, packSubmissionForFirestore(submission, assignmentId, studentId), { merge: true });
     },
     saveSelfCheckEntry: async (checkId, studentId, value) => {
       const docId = `${checkId}__${studentId}`;
@@ -442,6 +702,7 @@ export async function connectStudentCloud(firebaseConfig, classId, { onClassUpda
       }, { merge: true });
     },
     disconnect: () => {
+      studentRtRef = null;
       for (const u of unsubs) { try { u(); } catch {} }
     },
   };

@@ -1,0 +1,597 @@
+// ===============================================================
+// Assumed Data Model (추정 데이터 모델 - 만능칠판-test & 클래스레볼루션2 통합)
+// ===============================================================
+//
+// 이 보안 규칙 파일은 동일한 Firebase 프로젝트(Spark 무료 플랜 호환)에서
+// '만능칠판-test'(wbBoards)와 '클래스레볼루션2'(cr2Classes)를 동시에 안전하게
+// 운영하기 위한 통합 데이터 구조를 가정합니다.
+//
+// ---------------------------------------------------------------
+// [1] 만능칠판-test 컬렉션 (기존 규칙 100% 보존)
+// ---------------------------------------------------------------
+// Collection: wbBoards/{board}
+//   - owner: string (생성자 익명 UID)
+//   - head: int (현재 리비전 번호)
+//   - last: string (마지막 오퍼레이션 문서 ID)
+//   - created: timestamp (서버 생성 시각)
+//   Subcollections:
+//     - devices/{uid}: 보드 참여 기기 목록 (label, joined, requestCode, inviteToken)
+//     - requests/{code}: 기기 참여 승인 요청 (deviceId, label, created, approved)
+//     - operations/{operation} & parts/{part}: 판서 동기화 오퍼레이션 (payload <= 200KB)
+//     - receipts/{receipt}: 리비전 수신 확인
+//     - control/deviceInvite, control/view: 기기 초대 토큰 및 뷰 제어
+//     - viewTabs/{tab}: 보드 탭 상태
+//     - availability/{uid}/files/{file}: P2P 파일 가용성 정보
+//     - transfers/{id}: 기기 간 WebRTC 시그널링 전송 문서
+//
+// ---------------------------------------------------------------
+// [2] 클래스레볼루션2 컬렉션 (익명 인증 + 추측 불가능한 classId 기반)
+// ---------------------------------------------------------------
+// Collection: cr2Classes/{classId} (6 <= classId.size() <= 128)
+//   - className: string (optional, <= 200자) - 학급 이름
+//   - motto: string (optional, <= 1000자) - 학급 급훈/한마디
+//   - starsPerEgg: number (optional, 1..10000) - 황금알 당 별 개수
+//   - driveBridgeUrl: string (optional, <= 2048자) - 선택적 Google Apps Script 브리지 URL
+//   - driveFolderName: string (optional, <= 300자) - 드라이브 폴더명
+//   - students: list (optional, <= 500개) - 학생 공개 명단 및 교실 로그인 계정 요약
+//   - groups: list (optional, <= 200개) - 모둠 구성 및 좌석 배치 요약
+//   - growth: map (optional, keys <= 30) - 황금알·목표 진행 상태
+//   - wbScoreboard: map (optional, keys <= 30) - 모둠 점수판 설정
+//   - assignments: list (optional, <= 500개) - 배부된 과제 목록
+//   - selfChecks: list (optional, <= 500개) - 셀프 체크표 / 퀘스트 목록
+//   - cyberRoom: map | null (optional, keys <= 40) - 사이버지식정보방 정책 및 코인 상태
+//   - teacherOwnerUid: string | null (optional, <= 128자) - 최초/최근 동기화 교사 익명 UID
+//     (참고: 다중 교실 PC에서 서로 다른 익명 UID로 공유 classId에 접속하는 교사를 차단하지 않음)
+//   - updatedAt: number | timestamp (required) - 최종 갱신 시각
+//
+// Subcollection: cr2Classes/{classId}/teacherState/{docId} (docId <= 120자)
+//   - chunked: bool (optional) - 청크 분할 여부
+//   - chunkCount: int (optional, 0..500) - 분할 청크 개수
+//   - payload / data: string (<= 900000 bytes) | map (keys <= 100) - 교사 전체 상태 직렬화 데이터
+//   - state: map (optional, keys <= 100) - 맵 형태 상태 백업 시 사용
+//   - clientTag: string (optional, <= 120자) - 송신 클라이언트 식별 태그
+//   - updatedAt: number | timestamp (required) - 최종 갱신 시각
+//
+// Subcollection: cr2Classes/{classId}/teacherState/{docId}/chunks/{chunkId} (chunkId <= 64자)
+//   - index: int (required, 0..1000) - 청크 순번
+//   - data / payload: string (required, <= 900000자) - 분할된 상태 문자열 청크
+//
+// Subcollection: cr2Classes/{classId}/submissions/{subId} (subId <= 200자)
+//   - assignmentId: string (required, immutable, 1..120자) - 과제 ID
+//   - studentId: string (required, immutable, 1..120자) - 학생 ID
+//   - status: string (optional, <= 40자) - 제출/채점 상태 ('submitted', 'graded', 'redo' 등)
+//   - files: list (optional, <= 50개) - 첨부파일 메타데이터 배열
+//   - feedback: string (optional, <= 10000자) - 교사 피드백
+//   - rewardGiven: bool (optional) - 보상 점수 지급 여부
+//   - questionGrades: map (optional, keys <= 300) - 문항별 채점 결과
+//   - worksheetData: map | string | null (optional) - 워크시트 필기 레이어 데이터
+//   - text: string (optional, <= 100000자) - 일반 과제 텍스트 답안
+//   - link: string (optional, <= 2048자) - 참고 링크
+//   - quizAnswers: map (optional, keys <= 300) - 퀴즈 답안 맵
+//   - submittedAt / gradedAt / updatedAt: number | timestamp - 제출·채점·갱신 시각
+//
+// Subcollection: cr2Classes/{classId}/selfCheckEntries/{entryId} (entryId <= 200자)
+//   - checkId: string (required, immutable, 1..120자) - 셀프 체크 항목 ID
+//   - studentId: string (required, immutable, 1..120자) - 학생 ID
+//   - value: bool | number | string | null (required) - 체크/카운트 값
+//   - updatedAt: number | timestamp (required) - 갱신 시각
+//
+// Subcollection: cr2Classes/{classId}/cyberSessions/{studentId} (studentId <= 120자)
+//   - studentId: string (required, == studentId, 1..120자) - 학생 ID
+//   - active: bool (optional) - 현재 접속 활성 여부
+//   - siteId: string (optional, <= 120자) - 이용 중인 사이트 ID
+//   - siteTitle: string (optional, <= 300자) - 이용 중인 사이트 제목
+//   - startedAt / lastPingAt: number | timestamp | null (optional) - 시작/핑 시각
+//   - coinsAfter: number | null (optional, 0..100000000) - 차감 후 잔여 코인
+//   - updatedAt: number | timestamp (required) - 갱신 시각
+//
+// Subcollection: cr2Classes/{classId}/fileAssets/{assetId} (assetId <= 160자)
+//   - assetId: string (required, immutable, == assetId) - 파일 에셋 ID
+//   - name: string (required, 1..500자) - 원본 파일명
+//   - mimeType: string (required, 1..200자) - MIME 타입
+//   - size: number (required, 0..20971520) - 원본 바이트 크기
+//   - chunkCount: int (required, 1..100) - 청크 개수
+//   - createdAt: number | timestamp (required, immutable) - 생성 시각
+//
+// Subcollection: cr2Classes/{classId}/fileAssets/{assetId}/chunks/{chunkId} (chunkId <= 64자)
+//   - index: int (required, 0..100) - 청크 순번
+//   - data: string (required, <= 800000자) - Base64 분할 청크 문자열
+// ===============================================================
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 기본 전체 거부 (명시적으로 허용된 컬렉션 경로 외 접근 차단)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // [1] 만능칠판-test 전용 헬퍼 함수 및 wbBoards 규칙 (원본 그대로 유지)
+    // ===============================================================
+    function authenticated() { return request.auth != null; }
+    function boardPath(board) {
+      return /databases/$(database)/documents/wbBoards/$(board);
+    }
+    function devicePath(board, uid) {
+      return /databases/$(database)/documents/wbBoards/$(board)/devices/$(uid);
+    }
+    function member(board) {
+      return authenticated() && exists(devicePath(board, request.auth.uid));
+    }
+    function payloadSize() {
+      return request.resource.data.payload is string && request.resource.data.payload.size() <= 200000;
+    }
+
+    match /wbBoards/{board} {
+      allow get: if member(board);
+      allow create: if authenticated() && request.resource.data.owner == request.auth.uid
+        && request.resource.data.head == 0 && request.resource.data.created == request.time
+        && existsAfter(devicePath(board, request.auth.uid));
+      allow update: if member(board)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['head', 'last'])
+        && request.resource.data.head == resource.data.head + 1
+        && getAfter(/databases/$(database)/documents/wbBoards/$(board)/operations/$(request.resource.data.last)).data.revision
+          == request.resource.data.head;
+
+      match /devices/{uid} {
+        allow read: if member(board) || (authenticated() && request.auth.uid == uid);
+        allow create: if request.resource.data.keys().hasOnly(['label', 'joined', 'requestCode', 'inviteToken'])
+          && request.resource.data.label is string && request.resource.data.label.size() <= 50
+          && request.resource.data.joined == request.time
+          && ((authenticated() && request.auth.uid == uid
+              && !('requestCode' in request.resource.data) && !('inviteToken' in request.resource.data)
+              && !exists(boardPath(board))
+              && getAfter(boardPath(board)).data.owner == uid)
+            || (authenticated() && request.auth.uid == uid && exists(boardPath(board))
+              && !('requestCode' in request.resource.data)
+              && 'inviteToken' in request.resource.data && request.resource.data.inviteToken is string
+              && request.resource.data.inviteToken.matches('[0-9a-f]{48}')
+              && getAfter(/databases/$(database)/documents/wbBoards/$(board)/control/deviceInvite).data.token
+                == request.resource.data.inviteToken)
+            || (member(board) && !('inviteToken' in request.resource.data)
+              && 'requestCode' in request.resource.data && request.resource.data.requestCode is string
+              && getAfter(/databases/$(database)/documents/wbBoards/$(board)/requests/$(request.resource.data.requestCode)).data.approved == true
+              && getAfter(/databases/$(database)/documents/wbBoards/$(board)/requests/$(request.resource.data.requestCode)).data.deviceId == uid));
+        allow update: if member(board)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['label'])
+          && request.resource.data.label is string
+          && request.resource.data.label.size() >= 1 && request.resource.data.label.size() <= 50;
+        allow delete: if member(board) && request.auth.uid != uid;
+      }
+
+      match /requests/{code} {
+        allow get: if member(board) || (authenticated() && resource.data.deviceId == request.auth.uid);
+        allow create: if authenticated() && exists(boardPath(board))
+          && code.matches('[A-Z0-9]{20}')
+          && request.resource.data.keys().hasOnly(['deviceId','label','created'])
+          && request.resource.data.deviceId == request.auth.uid
+          && request.resource.data.label is string && request.resource.data.label.size() <= 50
+          && request.resource.data.created == request.time;
+        allow update: if member(board) && !('approved' in resource.data)
+          && request.time < resource.data.created + duration.value(10, 'm')
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['approved'])
+          && request.resource.data.approved == true
+          && existsAfter(devicePath(board, resource.data.deviceId));
+      }
+
+      match /operations/{operation} {
+        allow read: if member(board);
+        allow create: if member(board) && request.resource.data.author == request.auth.uid
+          && getAfter(boardPath(board)).data.last == operation
+          && getAfter(boardPath(board)).data.head == request.resource.data.revision
+          && (('payload' in request.resource.data && payloadSize())
+            || (request.resource.data.parts is int && request.resource.data.parts > 0));
+        match /parts/{part} {
+          allow read: if member(board);
+          allow create: if member(board) && getAfter(boardPath(board)).data.last == operation
+            && payloadSize();
+        }
+      }
+      match /receipts/{receipt} {
+        allow get: if member(board);
+        allow create: if member(board) && request.resource.data.revision == getAfter(boardPath(board)).data.head;
+      }
+      match /control/deviceInvite {
+        allow get, delete: if member(board);
+        allow create: if member(board)
+          && request.resource.data.keys().hasOnly(['token'])
+          && request.resource.data.token is string
+          && request.resource.data.token.matches('[0-9a-f]{48}');
+      }
+      match /viewTabs/{tab} {
+        allow read: if member(board);
+        allow create: if member(board) && request.resource.data.owner == request.auth.uid
+          && request.resource.data.id == tab;
+        allow update: if member(board) && resource.data.owner == request.auth.uid
+          && request.resource.data.owner == request.auth.uid && request.resource.data.id == tab;
+        allow delete: if member(board) && resource.data.owner == request.auth.uid;
+      }
+      match /control/view {
+        allow read: if member(board);
+        allow write: if member(board) && request.resource.data.device == request.auth.uid;
+      }
+      match /availability/{uid}/files/{file} {
+        allow read: if member(board);
+        allow write: if member(board) && uid == request.auth.uid;
+      }
+      match /transfers/{id} {
+        allow get, list: if member(board) && request.auth.uid in resource.data.participants;
+        allow create: if member(board) && request.resource.data.sender == request.auth.uid
+          && request.resource.data.participants == [request.auth.uid, request.resource.data.receiver]
+          && exists(devicePath(board, request.resource.data.receiver));
+        allow update: if member(board) && request.auth.uid in resource.data.participants
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['answer', 'status']);
+        allow delete: if member(board) && request.auth.uid in resource.data.participants;
+      }
+    }
+
+    // ===============================================================
+    // [2] 클래스레볼루션2 공통 헬퍼 함수 (Helper Functions)
+    // ===============================================================
+
+    // 사용자 인증 여부 확인 (익명 인증 포함)
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // 사용자 본인 UID 일치 확인
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // 생성 시 uid 필드 위변조 방지
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // 수정 시 uid 필드 변경 방지
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        ('uid' in resource.data && request.resource.data.uid == resource.data.uid);
+    }
+
+    // 필수 필드 존재 여부 검증
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // 허용된 필드만 포함하는지 검증 (스키마 오염 방지)
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // 불변 필드가 수정되지 않았는지 검증
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // 학급 코드(classId) 길이 검증 (6~128자)
+    function isValidClassId(classId) {
+      return classId is string && classId.size() >= 6 && classId.size() <= 128;
+    }
+
+    // 하위 문서 ID 길이 검증
+    function isValidDocId(docId, maxLen) {
+      return docId is string && docId.size() >= 1 && docId.size() <= maxLen;
+    }
+
+    // 숫자형 밀리초 타임스탬프(Date.now()) 또는 Firestore Timestamp 검증
+    function isValidTimestampOrMillis(val) {
+      return val is timestamp ||
+        (val is number && val >= 0 && val <= 99999999999999);
+    }
+
+    // 학급 생성 시 teacherOwnerUid 제3자 사칭 방지 (미지정, 빈 값, 또는 본인 익명 UID만 허용)
+    function isValidTeacherOwnerOnCreate(data) {
+      return !('teacherOwnerUid' in data) ||
+        data.teacherOwnerUid == null ||
+        data.teacherOwnerUid == '' ||
+        data.teacherOwnerUid == request.auth.uid;
+    }
+
+    // 학급 수정 시 다중 PC 교사 접속은 허용하되 제3자 임의 UID 사칭은 방지
+    function isValidTeacherOwnerOnUpdate(data) {
+      return !('teacherOwnerUid' in data) ||
+        data.teacherOwnerUid == null ||
+        data.teacherOwnerUid == '' ||
+        data.teacherOwnerUid == request.auth.uid ||
+        ('teacherOwnerUid' in resource.data && data.teacherOwnerUid == resource.data.teacherOwnerUid);
+    }
+
+    // 셀프 체크 값 타입 및 크기 검증
+    function isValidSelfCheckValue(val) {
+      return val == null ||
+        val is bool ||
+        (val is number && val >= -100000 && val <= 100000) ||
+        (val is string && val.size() <= 500);
+    }
+
+    // ===============================================================
+    // [3] 클래스레볼루션2 도메인 검증 함수 (Domain Validators)
+    //     생성(create)과 수정(update) 양쪽에 모두 적용하여 우회 차단
+    // ===============================================================
+
+    // 학급 공개 요약 문서(cr2Classes/{classId}) 검증
+    function isValidCr2Class(data) {
+      return hasOnlyAllowedFields([
+          'className', 'motto', 'starsPerEgg',
+          'driveBridgeUrl', 'driveFolderName',
+          'students', 'groups', 'growth', 'wbScoreboard',
+          'assignments', 'selfChecks', 'cyberRoom',
+          'teacherOwnerUid', 'clientTag', 'schemaVersion',
+          'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['updatedAt']) &&
+        isValidTimestampOrMillis(data.updatedAt) &&
+        (!('createdAt' in data) || data.createdAt == null || isValidTimestampOrMillis(data.createdAt)) &&
+        (!('className' in data) || (data.className is string && data.className.size() <= 200)) &&
+        (!('motto' in data) || (data.motto is string && data.motto.size() <= 1000)) &&
+        (!('starsPerEgg' in data) || (data.starsPerEgg is number && data.starsPerEgg >= 1 && data.starsPerEgg <= 10000)) &&
+        (!('driveBridgeUrl' in data) || (data.driveBridgeUrl is string && data.driveBridgeUrl.size() <= 2048)) &&
+        (!('driveFolderName' in data) || (data.driveFolderName is string && data.driveFolderName.size() <= 300)) &&
+        (!('students' in data) || (data.students is list && data.students.size() <= 500)) &&
+        (!('groups' in data) || (data.groups is list && data.groups.size() <= 200)) &&
+        (!('growth' in data) || (data.growth is map && data.growth.keys().size() <= 30)) &&
+        (!('wbScoreboard' in data) || (data.wbScoreboard is map && data.wbScoreboard.keys().size() <= 30)) &&
+        (!('assignments' in data) || (data.assignments is list && data.assignments.size() <= 500)) &&
+        (!('selfChecks' in data) || (data.selfChecks is list && data.selfChecks.size() <= 500)) &&
+        (!('cyberRoom' in data) || data.cyberRoom == null || (data.cyberRoom is map && data.cyberRoom.keys().size() <= 40)) &&
+        (!('teacherOwnerUid' in data) || data.teacherOwnerUid == null || (data.teacherOwnerUid is string && data.teacherOwnerUid.size() <= 128)) &&
+        (!('clientTag' in data) || (data.clientTag is string && data.clientTag.size() <= 120)) &&
+        (!('schemaVersion' in data) || (data.schemaVersion is number && data.schemaVersion >= 0 && data.schemaVersion <= 100));
+    }
+
+    // 교사 전체 학급 상태 메타/단일 문서(teacherState/{docId}) 검증 (<= 900,000 bytes)
+    function isValidTeacherStateDoc(data) {
+      return hasOnlyAllowedFields([
+          'chunked', 'chunkCount', 'payload', 'data', 'state',
+          'clientTag', 'schemaVersion', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['updatedAt']) &&
+        isValidTimestampOrMillis(data.updatedAt) &&
+        (!('createdAt' in data) || data.createdAt == null || isValidTimestampOrMillis(data.createdAt)) &&
+        (!('chunked' in data) || data.chunked is bool) &&
+        (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 500)) &&
+        (!('payload' in data) ||
+          (data.payload is string && data.payload.size() <= 900000) ||
+          (data.payload is map && data.payload.keys().size() <= 100)) &&
+        (!('data' in data) ||
+          (data.data is string && data.data.size() <= 900000) ||
+          (data.data is map && data.data.keys().size() <= 100)) &&
+        (!('state' in data) || data.state == null || (data.state is map && data.state.keys().size() <= 100)) &&
+        (!('clientTag' in data) || (data.clientTag is string && data.clientTag.size() <= 120)) &&
+        (!('schemaVersion' in data) || (data.schemaVersion is number && data.schemaVersion >= 0 && data.schemaVersion <= 100));
+    }
+
+    // 교사 전체 학급 상태 분할 청크 문서(teacherState/{docId}/chunks/{chunkId}) 검증 (<= 900,000자)
+    function isValidTeacherStateChunk(data) {
+      return hasOnlyAllowedFields(['index', 'data', 'payload', 'updatedAt']) &&
+        hasRequiredFields(['index']) &&
+        data.index is int && data.index >= 0 && data.index <= 1000 &&
+        (('data' in data && data.data is string && data.data.size() <= 900000) ||
+         ('payload' in data && data.payload is string && data.payload.size() <= 900000)) &&
+        (!('updatedAt' in data) || isValidTimestampOrMillis(data.updatedAt));
+    }
+
+    // 학생 과제 제출물 및 교사 채점 문서(submissions/{subId}) 검증
+    function isValidSubmission(data) {
+      return hasOnlyAllowedFields([
+          'assignmentId', 'studentId', 'status',
+          'submittedAt', 'updatedAt', 'gradedAt', 'createdAt',
+          'files', 'feedback', 'rewardGiven',
+          'questionGrades', 'worksheetData', 'worksheetDataJson',
+          'text', 'link', 'quizAnswers',
+          'score', 'maxScore', 'totalScore', 'correctCount'
+        ]) &&
+        hasRequiredFields(['assignmentId', 'studentId', 'updatedAt']) &&
+        data.assignmentId is string && data.assignmentId.size() >= 1 && data.assignmentId.size() <= 120 &&
+        data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 120 &&
+        isValidTimestampOrMillis(data.updatedAt) &&
+        (!('status' in data) || (data.status is string && data.status.size() >= 1 && data.status.size() <= 40)) &&
+        (!('submittedAt' in data) || data.submittedAt == null || isValidTimestampOrMillis(data.submittedAt)) &&
+        (!('gradedAt' in data) || data.gradedAt == null || isValidTimestampOrMillis(data.gradedAt)) &&
+        (!('createdAt' in data) || data.createdAt == null || isValidTimestampOrMillis(data.createdAt)) &&
+        (!('files' in data) || (data.files is list && data.files.size() <= 50)) &&
+        (!('feedback' in data) || (data.feedback is string && data.feedback.size() <= 10000)) &&
+        (!('rewardGiven' in data) || data.rewardGiven is bool) &&
+        (!('questionGrades' in data) || (data.questionGrades is map && data.questionGrades.keys().size() <= 300)) &&
+        (!('worksheetData' in data) || data.worksheetData == null ||
+          (data.worksheetData is map && data.worksheetData.keys().size() <= 50) ||
+          (data.worksheetData is string && data.worksheetData.size() <= 800000)) &&
+        (!('worksheetDataJson' in data) || data.worksheetDataJson == null ||
+          (data.worksheetDataJson is string && data.worksheetDataJson.size() <= 800000)) &&
+        (!('text' in data) || (data.text is string && data.text.size() <= 100000)) &&
+        (!('link' in data) || (data.link is string && data.link.size() <= 2048)) &&
+        (!('quizAnswers' in data) || (data.quizAnswers is map && data.quizAnswers.keys().size() <= 300)) &&
+        (!('score' in data) || (data.score is number && data.score >= -100000 && data.score <= 100000)) &&
+        (!('maxScore' in data) || (data.maxScore is number && data.maxScore >= 0 && data.maxScore <= 100000)) &&
+        (!('totalScore' in data) || (data.totalScore is number && data.totalScore >= -100000 && data.totalScore <= 100000)) &&
+        (!('correctCount' in data) || (data.correctCount is number && data.correctCount >= 0 && data.correctCount <= 10000));
+    }
+
+    // 학생 셀프 체크(퀘스트) 기록 문서(selfCheckEntries/{entryId}) 검증
+    function isValidSelfCheckEntry(data) {
+      return hasOnlyAllowedFields(['checkId', 'studentId', 'value', 'updatedAt']) &&
+        hasRequiredFields(['checkId', 'studentId', 'value', 'updatedAt']) &&
+        data.checkId is string && data.checkId.size() >= 1 && data.checkId.size() <= 120 &&
+        data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 120 &&
+        isValidSelfCheckValue(data.value) &&
+        isValidTimestampOrMillis(data.updatedAt);
+    }
+
+    // 사이버지식정보방 세션 및 코인 변동 문서(cyberSessions/{studentId}) 검증
+    function isValidCyberSession(data, studentId) {
+      return hasOnlyAllowedFields([
+          'studentId', 'active', 'siteId', 'siteTitle',
+          'startedAt', 'lastPingAt', 'coinsAfter', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['studentId', 'updatedAt']) &&
+        data.studentId is string && data.studentId == studentId &&
+        data.studentId.size() >= 1 && data.studentId.size() <= 120 &&
+        isValidTimestampOrMillis(data.updatedAt) &&
+        (!('active' in data) || data.active is bool) &&
+        (!('siteId' in data) || (data.siteId is string && data.siteId.size() <= 120)) &&
+        (!('siteTitle' in data) || (data.siteTitle is string && data.siteTitle.size() <= 300)) &&
+        (!('startedAt' in data) || data.startedAt == null || isValidTimestampOrMillis(data.startedAt)) &&
+        (!('lastPingAt' in data) || data.lastPingAt == null || isValidTimestampOrMillis(data.lastPingAt)) &&
+        (!('coinsAfter' in data) || data.coinsAfter == null ||
+          (data.coinsAfter is number && data.coinsAfter >= 0 && data.coinsAfter <= 100000000));
+    }
+
+    // Firestore 청크 파일 스토리지 메타데이터 문서(fileAssets/{assetId}) 검증
+    function isValidFileAsset(data, assetId) {
+      return hasOnlyAllowedFields([
+          'assetId', 'name', 'mimeType', 'size',
+          'chunkCount', 'createdAt', 'updatedAt', 'uploaderId'
+        ]) &&
+        hasRequiredFields(['assetId', 'name', 'mimeType', 'size', 'chunkCount', 'createdAt']) &&
+        data.assetId is string && data.assetId == assetId && data.assetId.size() <= 160 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 500 &&
+        data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 200 &&
+        data.size is number && data.size >= 0 && data.size <= 20971520 &&
+        data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 100 &&
+        isValidTimestampOrMillis(data.createdAt) &&
+        (!('updatedAt' in data) || data.updatedAt == null || isValidTimestampOrMillis(data.updatedAt)) &&
+        (!('uploaderId' in data) || (data.uploaderId is string && data.uploaderId.size() <= 120));
+    }
+
+    // Firestore 청크 파일 스토리지 분할 데이터 문서(fileAssets/{assetId}/chunks/{chunkId}) 검증 (<= 800,000자)
+    function isValidFileAssetChunk(data) {
+      return hasOnlyAllowedFields(['index', 'data', 'updatedAt']) &&
+        hasRequiredFields(['index', 'data']) &&
+        data.index is int && data.index >= 0 && data.index <= 100 &&
+        data.data is string && data.data.size() <= 800000 &&
+        (!('updatedAt' in data) || isValidTimestampOrMillis(data.updatedAt));
+    }
+
+    // ===============================================================
+    // [4] 클래스레볼루션2 컬렉션 보안 규칙 (cr2Classes/{classId})
+    // ===============================================================
+    match /cr2Classes/{classId} {
+      // 단일 학급 조회 허용 (루트 cr2Classes 전체 목록 열거는 classId 길이 조건으로 자동 차단됨)
+      allow get: if isAuthenticated() && isValidClassId(classId);
+
+      // 학급 최초 생성 및 다중 교실 PC 교사 상태 동기화 업데이트
+      allow create: if isAuthenticated()
+        && isValidClassId(classId)
+        && isValidCr2Class(request.resource.data)
+        && isValidTeacherOwnerOnCreate(request.resource.data);
+
+      allow update: if isAuthenticated()
+        && isValidClassId(classId)
+        && isValidCr2Class(request.resource.data)
+        && isValidTeacherOwnerOnUpdate(request.resource.data);
+
+      // 다중 PC 교사 전체 학급 상태 동기화/백업 문서 및 분할 청크
+      match /teacherState/{docId} {
+        allow get: if isAuthenticated() && isValidClassId(classId) && isValidDocId(docId, 120);
+        allow list: if isAuthenticated() && isValidClassId(classId);
+        allow create, update: if isAuthenticated()
+          && isValidClassId(classId)
+          && isValidDocId(docId, 120)
+          && isValidTeacherStateDoc(request.resource.data);
+        allow delete: if isAuthenticated() && isValidClassId(classId) && isValidDocId(docId, 120);
+
+        match /chunks/{chunkId} {
+          allow get: if isAuthenticated()
+            && isValidClassId(classId)
+            && isValidDocId(docId, 120)
+            && isValidDocId(chunkId, 64);
+          allow list: if isAuthenticated()
+            && isValidClassId(classId)
+            && isValidDocId(docId, 120);
+          allow create, update: if isAuthenticated()
+            && isValidClassId(classId)
+            && isValidDocId(docId, 120)
+            && isValidDocId(chunkId, 64)
+            && isValidTeacherStateChunk(request.resource.data);
+          allow delete: if isAuthenticated()
+            && isValidClassId(classId)
+            && isValidDocId(docId, 120)
+            && isValidDocId(chunkId, 64);
+        }
+      }
+
+      // 학생 과제 제출물 및 교사 채점/피드백
+      match /submissions/{subId} {
+        allow get: if isAuthenticated() && isValidClassId(classId) && isValidDocId(subId, 200);
+        allow list: if isAuthenticated() && isValidClassId(classId);
+        allow create: if isAuthenticated()
+          && isValidClassId(classId)
+          && isValidDocId(subId, 200)
+          && isValidSubmission(request.resource.data);
+        allow update: if isAuthenticated()
+          && isValidClassId(classId)
+          && isValidDocId(subId, 200)
+          && isValidSubmission(request.resource.data)
+          && areImmutableFieldsUnchanged(['assignmentId', 'studentId']);
+        allow delete: if isAuthenticated() && isValidClassId(classId) && isValidDocId(subId, 200);
+      }
+
+      // 학생 셀프 체크(퀘스트) 응답
+      match /selfCheckEntries/{entryId} {
+        allow get: if isAuthenticated() && isValidClassId(classId) && isValidDocId(entryId, 200);
+        allow list: if isAuthenticated() && isValidClassId(classId);
+        allow create: if isAuthenticated()
+          && isValidClassId(classId)
+          && isValidDocId(entryId, 200)
+          && isValidSelfCheckEntry(request.resource.data);
+        allow update: if isAuthenticated()
+          && isValidClassId(classId)
+          && isValidDocId(entryId, 200)
+          && isValidSelfCheckEntry(request.resource.data)
+          && areImmutableFieldsUnchanged(['checkId', 'studentId']);
+        allow delete: if isAuthenticated() && isValidClassId(classId) && isValidDocId(entryId, 200);
+      }
+
+      // 사이버지식정보방 학생 활성 세션 및 코인 차감 상태
+      match /cyberSessions/{studentId} {
+        allow get: if isAuthenticated() && isValidClassId(classId) && isValidDocId(studentId, 120);
+        allow list: if isAuthenticated() && isValidClassId(classId);
+        allow create, update: if isAuthenticated()
+          && isValidClassId(classId)
+          && isValidDocId(studentId, 120)
+          && isValidCyberSession(request.resource.data, studentId);
+        allow delete: if isAuthenticated() && isValidClassId(classId) && isValidDocId(studentId, 120);
+      }
+
+      // 구글 드라이브 없이 동작하는 Firestore 청크 파일 스토리지 (PDF·문서·이미지)
+      match /fileAssets/{assetId} {
+        allow get: if isAuthenticated() && isValidClassId(classId) && isValidDocId(assetId, 160);
+        allow list: if isAuthenticated() && isValidClassId(classId);
+        allow create: if isAuthenticated()
+          && isValidClassId(classId)
+          && isValidDocId(assetId, 160)
+          && isValidFileAsset(request.resource.data, assetId);
+        allow update: if isAuthenticated()
+          && isValidClassId(classId)
+          && isValidDocId(assetId, 160)
+          && isValidFileAsset(request.resource.data, assetId)
+          && areImmutableFieldsUnchanged(['assetId', 'createdAt']);
+        allow delete: if isAuthenticated() && isValidClassId(classId) && isValidDocId(assetId, 160);
+
+        match /chunks/{chunkId} {
+          allow get: if isAuthenticated()
+            && isValidClassId(classId)
+            && isValidDocId(assetId, 160)
+            && isValidDocId(chunkId, 64);
+          allow list: if isAuthenticated()
+            && isValidClassId(classId)
+            && isValidDocId(assetId, 160);
+          allow create, update: if isAuthenticated()
+            && isValidClassId(classId)
+            && isValidDocId(assetId, 160)
+            && isValidDocId(chunkId, 64)
+            && isValidFileAssetChunk(request.resource.data);
+          allow delete: if isAuthenticated()
+            && isValidClassId(classId)
+            && isValidDocId(assetId, 160)
+            && isValidDocId(chunkId, 64);
+        }
+      }
+    }
+  }
+}

@@ -1,17 +1,17 @@
-// 앱 엔트리포인트 — 초기화, 모드 전환, 설정/백업/복원, 다중 탭 동기화
+// 앱 엔트리포인트 — 초기화, 모드 전환, 설정/백업/복원, 파이어스토어 실시간 동기화, 외부 만능칠판(만능칠판-test) 연결
 
 import { store } from './store.js';
 import { setSoundEnabled, playSound } from './audio.js';
-import { setActiveModeProvider, openScoreComposer, openScoreCardManagerModal, presentOutcome, showToast } from './effects.js';
-import { renderStudentsView, setStudentsNavigator, setStudentsSubView, getSelectedStudentIds, openRosterManagerModal } from './views/students.js';
+import { setActiveModeProvider, openScoreCardManagerModal, presentOutcome, showToast } from './effects.js';
+import { renderStudentsView, setStudentsNavigator, setStudentsSubView } from './views/students.js';
 import { renderGrowthView } from './views/growth.js';
 import { renderChecklistView } from './views/checklist.js';
 import { renderPickerView, renderTimerView, setPickerSubTool } from './views/tools.js';
 import { renderBulkScoreView, setBulkScoreTab } from './views/bulk-score.js';
-import { renderWhiteboardView, setWhiteboardNavigator, setWhiteboardExitHandler } from './views/whiteboard.js';
-import { renderAssignmentsView, initTeacherCloudAutoConnect } from './views/assignments.js';
+import { renderAssignmentsView, initTeacherCloudAutoConnect, openCloudDriveSettingsModal } from './views/assignments.js';
 import { renderCyberView } from './views/cyber.js';
 import { isCloudConnected, syncTeacherStateToCloud } from './cloud-sync.js';
+import { openExternalWhiteboard } from './whiteboard-bridge.js';
 
 const LAST_MODE_STORAGE_KEY = 'class123_last_mode';
 
@@ -23,7 +23,6 @@ const VIEW_CONTAINERS = {
   picker: () => document.getElementById('view-picker'),
   timer: () => document.getElementById('view-timer'),
   bulk: () => document.getElementById('view-bulk'),
-  whiteboard: () => document.getElementById('view-whiteboard'),
   assignments: () => document.getElementById('view-assignments'),
   cyber: () => document.getElementById('view-cyber'),
 };
@@ -36,25 +35,19 @@ function readInitialMode() {
   return 'students';
 }
 
-let currentMode = readInitialMode(); // 'students' | 'seats' | 'growth' | 'checklist' | 'picker' | 'timer' | 'bulk' | 'whiteboard' | 'assignments' | 'cyber'
-let previousModeBeforeWhiteboard = currentMode === 'whiteboard' ? 'students' : currentMode;
+let currentMode = readInitialMode();
 if (currentMode === 'seats') setStudentsSubView('seats');
 
 function switchMode(mode, options = {}) {
-  if (!VIEW_CONTAINERS[mode]) return;
-  if (mode === 'whiteboard' && currentMode !== 'whiteboard') {
-    previousModeBeforeWhiteboard = currentMode;
+  if (mode === 'whiteboard') {
+    openExternalWhiteboard();
+    return;
   }
+  if (!VIEW_CONTAINERS[mode]) return;
   currentMode = mode;
   try {
     localStorage.setItem(LAST_MODE_STORAGE_KEY, mode);
   } catch (_) {}
-
-  const shellEl = document.querySelector('.app-shell');
-  if (shellEl) {
-    shellEl.classList.toggle('is-whiteboard-fullscreen', mode === 'whiteboard');
-  }
-  document.body.classList.toggle('is-whiteboard-fullscreen', mode === 'whiteboard');
 
   if (mode === 'students') {
     setStudentsSubView('list');
@@ -68,22 +61,13 @@ function switchMode(mode, options = {}) {
     setBulkScoreTab(options.tab);
   }
 
-  // 패널 활성화 전환 (전체화면 모드 전환)
   const activeContainerId = VIEW_CONTAINERS[mode]()?.id;
   document.querySelectorAll('.mode-view').forEach((el) => {
     el.classList.toggle('is-active', el.id === activeContainerId);
   });
 
-  // 좌측 사이드바 활성 상태
   document.querySelectorAll('.rail-btn[data-mode]').forEach((btn) => {
     btn.classList.toggle('is-active', btn.dataset.mode === mode);
-  });
-
-  // 상단 탭 활성 상태
-  document.querySelectorAll('.header-tab[data-quick-tab]').forEach((tab) => {
-    const t = tab.dataset.quickTab;
-    const active = t === mode || (t === 'students' && (mode === 'seats' || mode === 'picker' || mode === 'timer' || mode === 'whiteboard'));
-    tab.classList.toggle('is-active', active);
   });
 
   renderChrome();
@@ -108,7 +92,6 @@ function renderCurrentView() {
   else if (currentMode === 'picker') renderPickerView(container);
   else if (currentMode === 'timer') renderTimerView(container);
   else if (currentMode === 'bulk') renderBulkScoreView(container);
-  else if (currentMode === 'whiteboard') renderWhiteboardView(container);
   else if (currentMode === 'assignments') renderAssignmentsView(container);
   else if (currentMode === 'cyber') renderCyberView(container);
 }
@@ -148,8 +131,6 @@ async function bootstrap() {
   await store.init();
   setActiveModeProvider(() => currentMode);
   setStudentsNavigator((mode, opts) => switchMode(mode, opts));
-  setWhiteboardNavigator((mode, opts) => switchMode(mode, opts));
-  setWhiteboardExitHandler(() => switchMode(previousModeBeforeWhiteboard || 'students'));
 
   // 학생 태블릿에서 온 셀프 퀘스트 체크 실시간 반영
   window.addEventListener('class123:remote-selfchecks', async (ev) => {
@@ -166,12 +147,12 @@ async function bootstrap() {
     });
   });
 
-  // 상태 변경 구독 (클라우드 연결 시 학생 계정·점수·과제 변경 자동 동기화)
+  // 상태 변경 구독 (파이어스토어 연결 시 전체 학급 데이터 실시간 동기화 — 원격 반영 중 루프 방지)
   let cloudSyncDebounce = null;
   store.subscribe(() => {
     renderChrome();
     renderCurrentView();
-    if (isCloudConnected()) {
+    if (isCloudConnected() && !store.isApplyingCloud) {
       clearTimeout(cloudSyncDebounce);
       cloudSyncDebounce = setTimeout(() => {
         syncTeacherStateToCloud(store.getState()).catch(() => {});
@@ -179,13 +160,13 @@ async function bootstrap() {
     }
   });
 
-  // 저장된 서버 연결이 있으면 백그라운드 자동 복원
+  // 저장된 파이어스토어 서버 연결이 있으면 백그라운드 자동 복원
   initTeacherCloudAutoConnect();
 
   // 다른 탭에서 온 실시간 동기화 이벤트
   store.onRemoteSync((ev) => {
     if (ev.kind === 'restored') {
-      showToast({ title: '다른 탭에서 백업이 복원되어 화면을 동기화했습니다.' });
+      showToast({ title: '학급 데이터가 동기화되었습니다.' });
     } else if (ev.kind === 'score' || ev.kind === 'egg') {
       presentOutcome(ev);
     }
@@ -199,15 +180,24 @@ async function bootstrap() {
     };
   });
 
+  // 외부 만능칠판(class_score/만능칠판-test) 바로 열기 버튼
+  const extWbBtn = document.getElementById('btn-open-ext-whiteboard');
+  if (extWbBtn) {
+    extWbBtn.onclick = () => openExternalWhiteboard();
+  }
+
   const railSettingsBtn = document.getElementById('btn-rail-settings');
   if (railSettingsBtn) railSettingsBtn.onclick = openSettingsDialog;
   window.addEventListener('class123:open-class-settings', openSettingsDialog);
+  window.addEventListener('class123:navigate', (ev) => {
+    if (ev.detail?.mode) switchMode(ev.detail.mode, ev.detail.options || {});
+  });
 
   const openRosterFromSettingsBtn = document.getElementById('btn-settings-open-roster');
   if (openRosterFromSettingsBtn) {
     openRosterFromSettingsBtn.onclick = () => {
       closeSettingsDialog();
-      openRosterManagerModal();
+      switchMode('bulk', { tab: 'roster' });
     };
   }
   const openCardsFromSettingsBtn = document.getElementById('btn-settings-open-cards');
@@ -215,6 +205,13 @@ async function bootstrap() {
     openCardsFromSettingsBtn.onclick = () => {
       closeSettingsDialog();
       openScoreCardManagerModal('pos');
+    };
+  }
+  const openCloudFromSettingsBtn = document.getElementById('btn-settings-open-cloud');
+  if (openCloudFromSettingsBtn) {
+    openCloudFromSettingsBtn.onclick = () => {
+      closeSettingsDialog();
+      openCloudDriveSettingsModal(() => renderCurrentView());
     };
   }
 
@@ -226,7 +223,7 @@ async function bootstrap() {
     showToast({ title: next ? '🔊 효과음을 켰습니다.' : '🔇 효과음을 껐습니다.' });
   };
 
-  // 깜깜이(화면 가리기 커튼): 클릭 시 다른 모든 영역은 깜깜해지고 원래 깜깜이 버튼과 같은 위치에 '보이기' 버튼 표시
+  // 깜깜이(화면 가리기 커튼)
   const curtain = document.getElementById('screen-curtain');
   const curtainBtn = document.getElementById('btn-curtain');
   const curtainOffBtn = document.getElementById('btn-curtain-off');
@@ -325,7 +322,7 @@ async function bootstrap() {
     });
   });
 
-  // 모달 내부에서 드래그하다 바깥(backdrop)에서 마우스를 떼어도 닫히지 않도록 전역 가드
+  // 모달 드래그 바깥 클릭 오동작 방지
   let modalPointerDownOnBackdrop = false;
   document.addEventListener('pointerdown', (e) => {
     modalPointerDownOnBackdrop = Boolean(e.target && e.target.classList && e.target.classList.contains('modal-backdrop'));

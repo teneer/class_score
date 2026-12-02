@@ -77,7 +77,7 @@ export function showCounterToast({ positive = true, totalCount = 1, duration = 2
 export function presentOutcome(outcome, { forceToast = false } = {}) {
   if (!outcome) return;
   const mode = getActiveModeFn();
-  const useToast = forceToast || (mode !== 'students' && mode !== 'seats' && mode !== 'growth' && mode !== 'whiteboard');
+  const useToast = forceToast || (mode !== 'students' && mode !== 'seats' && mode !== 'growth');
 
   if (outcome.kind === 'score') {
     const isPos = outcome.delta > 0;
@@ -119,7 +119,7 @@ export function presentOutcome(outcome, { forceToast = false } = {}) {
       for (const goal of outcome.achievedGoals) {
         fxQueue.push({ type: 'goal', goal, eggsNow: outcome.eggsNow });
       }
-    } else if (mode !== 'growth' && mode !== 'whiteboard') {
+    } else if (mode !== 'growth') {
       playSound(outcome.delta > 0 ? 'eggUp' : 'eggDown');
     }
   }

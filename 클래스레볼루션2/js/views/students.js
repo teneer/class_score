@@ -1583,9 +1583,14 @@ function bindStudentsEvents(root, state, activeStudents) {
   }
 
   const resetScoresBtn = root.querySelector('#btn-reset-scores');
-  if (resetScoresBtn) resetScoresBtn.onclick = () => openResetScoreModal();
+  if (resetScoresBtn) {
+    resetScoresBtn.onclick = () => {
+      if (selectedIds.size > 0) openResetScoreModal();
+      else navigateCallback?.('bulk', { tab: 'reset' });
+    };
+  }
   const manageStudentsBtn = root.querySelector('#btn-manage-students');
-  if (manageStudentsBtn) manageStudentsBtn.onclick = () => openRosterManagerModal();
+  if (manageStudentsBtn) manageStudentsBtn.onclick = () => navigateCallback?.('bulk', { tab: 'roster' });
 }
 
 /** 자유형 자리배치 전용 인터랙션 (모둠 통째 드래그·틈새삽입·자석격자 / 학생 2명 클릭 자리교환 / 점선 '+' 새 모둠) */

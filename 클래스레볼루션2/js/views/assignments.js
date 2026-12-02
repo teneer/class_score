@@ -17,18 +17,20 @@ import {
   renderCroppedRegion,
 } from '../worksheet-renderer.js';
 import { importTemplateFiles } from '../doc-importer.js';
-import { sendImagesToWhiteboard } from './whiteboard.js';
+import { sendImagesToWhiteboard } from '../whiteboard-bridge.js';
 import {
   GOOGLE_APPS_SCRIPT_TEMPLATE,
   parseFirebaseConfig,
   buildStudentConnectUrl,
   testDriveBridge,
   uploadFileToDrive,
+  resolveFirestoreAssetUrl,
   compressImageToDataUrl,
   isCloudConnected,
   connectTeacherCloud,
   disconnectCloud,
   syncTeacherStateToCloud,
+  pullTeacherStateFromCloud,
   pushSubmissionToCloud,
 } from '../cloud-sync.js';
 
@@ -865,11 +867,15 @@ async function buildStudentWhiteboardItems(asg, targetStudents, subMap, pageIdx 
         dataUrl: off.toDataURL('image/png'),
       });
     } else if (Array.isArray(sub.files) && sub.files.length > 0) {
-      const imgFiles = sub.files.filter((f) => f.mimeType?.startsWith('image/') && (f.viewUrl || f.thumbnailUrl));
+      const imgFiles = sub.files.filter((f) => f.mimeType?.startsWith('image/') && (f.viewUrl || f.thumbnailUrl || f.downloadUrl));
       for (const f of imgFiles) {
+        let resolvedUrl = f.viewUrl || f.thumbnailUrl || f.downloadUrl;
+        if (String(resolvedUrl).startsWith('fsasset://')) {
+          try { resolvedUrl = await resolveFirestoreAssetUrl(resolvedUrl); } catch {}
+        }
         items.push({
           name: `${st.number}번_${st.name}_${f.name}`,
-          dataUrl: f.viewUrl || f.thumbnailUrl,
+          dataUrl: resolvedUrl,
         });
       }
     }
@@ -989,8 +995,8 @@ function renderStudentOverviewTab(bodyEl, asg, students, subMap, rerender) {
                       ${f.mimeType?.startsWith('image/') ? `<img src="${escapeAttr(f.thumbnailUrl || f.viewUrl)}" alt="${escapeAttr(f.name)}">` : `<div class="asg-file-icon">📄</div>`}
                       <span class="asg-file-name" title="${escapeAttr(f.name)}">${escapeHtml(f.name)}</span>
                       <div class="asg-file-links">
-                        <a href="${escapeAttr(f.viewUrl)}" target="_blank" rel="noopener noreferrer">열람</a>
-                        <a href="${escapeAttr(f.downloadUrl || f.viewUrl)}" download="${escapeAttr(f.name)}" target="_blank" rel="noopener noreferrer">다운로드</a>
+                        <a href="${escapeAttr(f.viewUrl)}" data-fs-open="${escapeAttr(f.viewUrl)}" target="_blank" rel="noopener noreferrer">열람</a>
+                        <a href="${escapeAttr(f.downloadUrl || f.viewUrl)}" data-fs-dl="${escapeAttr(f.downloadUrl || f.viewUrl)}" data-fs-name="${escapeAttr(f.name)}" download="${escapeAttr(f.name)}" target="_blank" rel="noopener noreferrer">다운로드</a>
                       </div>
                     </div>
                   `).join('')}
@@ -1096,6 +1102,37 @@ function renderStudentOverviewTab(bodyEl, asg, students, subMap, rerender) {
   });
 
   if (curStudent && curSub) {
+    bodyEl.querySelectorAll('[data-fs-open]').forEach((aEl) => {
+      const rawUrl = aEl.dataset.fsOpen || '';
+      if (rawUrl.startsWith('fsasset://')) {
+        aEl.onclick = async (ev) => {
+          ev.preventDefault();
+          try {
+            const url = await resolveFirestoreAssetUrl(rawUrl);
+            window.open(url, '_blank', 'noopener');
+          } catch (err) {
+            showToast({ title: '파일 열람 실패', detail: err.message, tone: 'minus' });
+          }
+        };
+      }
+    });
+    bodyEl.querySelectorAll('[data-fs-dl]').forEach((aEl) => {
+      const rawUrl = aEl.dataset.fsDl || '';
+      if (rawUrl.startsWith('fsasset://')) {
+        aEl.onclick = async (ev) => {
+          ev.preventDefault();
+          try {
+            const url = await resolveFirestoreAssetUrl(rawUrl);
+            const tmp = document.createElement('a');
+            tmp.href = url;
+            tmp.download = aEl.dataset.fsName || 'attachment';
+            tmp.click();
+          } catch (err) {
+            showToast({ title: '다운로드 실패', detail: err.message, tone: 'minus' });
+          }
+        };
+      }
+    });
     if (asg.kind === 'worksheet') {
       const cvs = bodyEl.querySelector('#asg-composite-canvas');
       if (cvs) renderWorksheetComposite(cvs, asg.template, curSub.worksheetData, viewerPageIndex);
@@ -1887,18 +1924,27 @@ export function openCloudDriveSettingsModal(onUpdated) {
       </div>
       <div class="dialog-body" style="max-height:76vh;overflow-y:auto;">
         <div class="asg-subpanel">
-          <h4>1. 서버(Firebase) 연결 — 관리페이지에서만 설정하면 학생페이지 자동 접속</h4>
-          <p class="asg-hint">기존 만능칠판과 데이터는 100% 분리(<code>cr2Classes</code> 컬렉션)됩니다. 연결 후 생성되는 <strong>학생 접속 링크</strong>를 배포하면 학생은 서버 설정 없이 바로 로그인합니다.</p>
+          <h4>1. 파이어스토어(Firebase Firestore) 서버 연결 — 모든 학급 데이터 실시간 저장</h4>
+          <p class="asg-hint">학생 명단·계정, 자리배치, 개인/모둠/황금알 점수, 점수 이력, 체크표, 뽑기 세트, 과제·제출물·첨부파일, 사이버방 등 <strong>모든 서버 데이터가 Firestore(<code>cr2Classes</code>)에 통합 저장</strong>됩니다. 같은 Firebase 프로젝트에 <code>firestore.rules</code>를 게시하면 만능칠판-test와 함께 사용할 수 있습니다.</p>
           <textarea id="cfg-fb-json" rows="4" placeholder='Firebase 웹 앱 설정(firebaseConfig)을 붙여넣으세요. 예: {"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'>${cfg.firebaseConfig ? escapeHtml(JSON.stringify(cfg.firebaseConfig, null, 2)) : ''}</textarea>
+          <div class="field-row" style="margin-top:8px;">
+            <label class="field-label" style="flex:1;">
+              <span>학급 고유 코드 (다른 교실 PC와 동기화 시 동일 코드 입력 · 비워두면 자동 생성)</span>
+              <input type="text" id="cfg-fb-class-id" value="${escapeAttr(cfg.classId || '')}" placeholder="예: cls_2026_grade5_1">
+            </label>
+          </div>
           <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap;">
-            <button type="button" class="asg-btn is-primary is-sm" id="btn-fb-connect">${isCloudConnected() ? '서버 설정 변경/재연결' : '서버 연결하기'}</button>
-            ${isCloudConnected() ? `<button type="button" class="asg-btn is-danger-solid is-sm" id="btn-fb-disconnect">연결 해제</button>` : ''}
-            <span class="asg-hint" style="margin:0;">상태: <strong>${isCloudConnected() ? `연결됨 (학급ID: ${escapeHtml(cfg.classId)})` : '로컬 모드'}</strong></span>
+            <button type="button" class="asg-btn is-primary is-sm" id="btn-fb-connect">${isCloudConnected() ? '서버 설정 저장 / 재연결' : '파이어스토어 연결하기'}</button>
+            ${isCloudConnected() ? `
+              <button type="button" class="asg-btn is-outline is-sm" id="btn-fb-pull-full">📥 서버에서 학급 전체 데이터 불러오기</button>
+              <button type="button" class="asg-btn is-danger-solid is-sm" id="btn-fb-disconnect">연결 해제</button>
+            ` : ''}
+            <span class="asg-hint" style="margin:0;">상태: <strong>${isCloudConnected() ? `☁️ 연결됨 (학급코드: ${escapeHtml(cfg.classId)})` : '로컬 모드'}</strong></span>
           </div>
         </div>
 
         <div class="asg-subpanel" style="margin-top:12px;">
-          <h4>2. 구글 드라이브 연결 — 대용량 사진/파일 자동 저장 (언제든 변경 가능)</h4>
+          <h4>2. 구글 드라이브 연결 (선택 사항 — 미연결 시에도 모든 파일이 파이어스토어에 저장됨)</h4>
           <p class="asg-hint">
             1) 아래 <strong>[Apps Script 코드 복사]</strong> → <a href="https://script.google.com" target="_blank" rel="noopener noreferrer">script.google.com</a> 새 프로젝트에 붙여넣기 → <strong>[배포 → 새 배포 → 웹 앱 (액세스: 모든 사용자)]</strong><br>
             2) 발급된 웹 앱 URL을 아래에 붙여넣고 저장하면 학생 페이지에도 자동 적용됩니다.
@@ -1936,21 +1982,55 @@ export function openCloudDriveSettingsModal(onUpdated) {
   backdrop.querySelector('#btn-fb-connect').onclick = async () => {
     try {
       const parsed = parseFirebaseConfig(backdrop.querySelector('#cfg-fb-json').value);
-      const classId = await connectTeacherCloud(parsed, cfg.classId || '', {
+      const inputClassId = backdrop.querySelector('#cfg-fb-class-id')?.value.trim() || cfg.classId || '';
+      const classId = await connectTeacherCloud(parsed, inputClassId, {
         onRemoteSubmissions: (grouped) => mergeRemoteSubmissions(grouped),
+        onRemoteTeacherState: (remoteData) => store.applyCloudSnapshot(remoteData),
       });
       await store.update((s) => {
         s.cloudConfig.firebaseConfig = parsed;
         s.cloudConfig.classId = classId;
       });
+      // 기존 학급 코드로 접속했을 때 원격 데이터가 이미 존재하면 불러올지 선택 가능
+      const existingRemote = await pullTeacherStateFromCloud().catch(() => null);
+      if (existingRemote && inputClassId && inputClassId !== cfg.classId) {
+        if (confirm(`서버 학급(${classId})에 저장된 기존 데이터가 있습니다. 서버 데이터를 이 기기로 불러올까요?\n(취소를 누르면 현재 기기 데이터로 서버를 덮어씁니다)`)) {
+          await store.applyCloudSnapshot(existingRemote);
+          showToast({ title: '파이어스토어 서버에서 학급 전체 데이터를 불러왔습니다!', tone: 'plus' });
+          close();
+          if (typeof onUpdated === 'function') onUpdated();
+          return;
+        }
+      }
       await syncTeacherStateToCloud(store.getState());
-      showToast({ title: '서버(Firebase)에 연결되었습니다!', tone: 'plus' });
+      showToast({ title: '파이어스토어 서버에 연결 및 동기화되었습니다!', tone: 'plus' });
       close();
       if (typeof onUpdated === 'function') onUpdated();
     } catch (err) {
       showToast({ title: '서버 연결 실패', detail: err.message, tone: 'minus' });
     }
   };
+
+  const pullFullBtn = backdrop.querySelector('#btn-fb-pull-full');
+  if (pullFullBtn) {
+    pullFullBtn.onclick = async () => {
+      try {
+        const remote = await pullTeacherStateFromCloud();
+        if (!remote) {
+          showToast({ title: '서버에 저장된 교사 학급 스냅샷이 아직 없습니다.', tone: 'minus' });
+          return;
+        }
+        if (!confirm('서버에 저장된 최신 학급 전체 데이터로 현재 기기 화면을 동기화할까요?')) return;
+        await store.applyCloudSnapshot(remote);
+        playSound('restoreDone');
+        showToast({ title: '서버 학급 전체 데이터를 성공적으로 불러왔습니다!', tone: 'plus' });
+        close();
+        if (typeof onUpdated === 'function') onUpdated();
+      } catch (err) {
+        showToast({ title: '불러오기 실패', detail: err.message, tone: 'minus' });
+      }
+    };
+  }
 
   const discBtn = backdrop.querySelector('#btn-fb-disconnect');
   if (discBtn) {
@@ -2072,6 +2152,7 @@ export async function initTeacherCloudAutoConnect() {
   try {
     await connectTeacherCloud(cfg.firebaseConfig, cfg.classId, {
       onRemoteSubmissions: (grouped) => mergeRemoteSubmissions(grouped),
+      onRemoteTeacherState: (remoteData) => store.applyCloudSnapshot(remoteData),
     });
     await syncTeacherStateToCloud(store.getState());
   } catch (err) {

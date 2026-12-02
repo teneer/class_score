@@ -231,6 +231,7 @@ class AppStore {
   constructor() {
     this.db = null;
     this.state = null;
+    this.isApplyingCloud = false;
     this.listeners = new Set();
     this.syncListeners = new Set();
     this.channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(CHANNEL_NAME) : null;
@@ -475,6 +476,28 @@ class AppStore {
     this._emit();
     if (this.channel) {
       this.channel.postMessage({ tabId: TAB_ID, type: 'state-updated', event: { kind: 'restored' } });
+    }
+  }
+
+  /** Firestore 원격 교사 스냅샷을 로컬 상태에 안전 반영 (cloudConfig · submissions 보존) */
+  async applyCloudSnapshot(remoteData) {
+    if (!remoteData || typeof remoteData !== 'object') return;
+    const preservedCloud = this.state?.cloudConfig ? { ...this.state.cloudConfig } : null;
+    const preservedSubs = this.state?.submissions ? { ...this.state.submissions } : {};
+    this.isApplyingCloud = true;
+    try {
+      this.state = this._ensureShape({
+        ...remoteData,
+        cloudConfig: preservedCloud || remoteData.cloudConfig,
+        submissions: { ...(remoteData.submissions || {}), ...preservedSubs },
+      });
+      await this._writeDB(this.state);
+      this._emit();
+      if (this.channel) {
+        this.channel.postMessage({ tabId: TAB_ID, type: 'state-updated', event: { kind: 'restored' } });
+      }
+    } finally {
+      this.isApplyingCloud = false;
     }
   }
 

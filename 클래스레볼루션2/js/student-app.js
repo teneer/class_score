@@ -1,4 +1,4 @@
-// 학생용 터치 친화형 카드 대시보드 (관리페이지 종속 자동 서버 접속 · ID/PW 로그인 · 황금알/모둠점수/쑥쑥점수/코인 요약 · 벤토 카드 허브 · 과제/퀘스트/사이버방)
+// 학생용 무스크롤 단일 화면 대시보드 (클래스123 디자인 · 중복 요소 제거 · 캐릭터/내점수/모둠점수/학급점수 + 지금 할 일 + 교사 허용 항목만 표시 · Firestore 실시간 동기화)
 
 import { store, getStillAvatarUrl, todayIso, isStudentCyberAllowed, getStudentCyberCoins } from './store.js';
 import { playSound } from './audio.js';
@@ -8,6 +8,7 @@ import {
   parseStudentConnectHash,
   connectStudentCloud,
   uploadFileToDrive,
+  resolveFirestoreAssetUrl,
 } from './cloud-sync.js';
 
 const SERVER_CACHE_KEY = 'cr2_student_server_v1';
@@ -43,11 +44,11 @@ let classData = {
     activeSessions: {},
   },
 };
-let allSubmissions = {}; // { [assignmentId]: { [studentId]: Submission } }
+let allSubmissions = {};
 let loggedStudentId = null;
-let activeView = 'dashboard'; // 'dashboard' | 'todo' | 'quests' | 'cyber' | 'done' | 'gallery' | 'growth'
+let activeView = 'dashboard'; // 'dashboard' | 'done' | 'growth'
 let activeAssignmentId = null;
-let assignmentOriginView = 'todo'; // 과제 닫기 시 복귀할 화면
+let assignmentOriginView = 'dashboard';
 let activeWorksheetCtrl = null;
 let draftFiles = [];
 let draftQuizAnswers = {};
@@ -75,7 +76,7 @@ function showStToast(msg) {
   toastEl.textContent = msg;
   toastEl.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2800);
+  toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2600);
 }
 
 function loadSavedServer() {
@@ -108,7 +109,7 @@ async function persistSubmission(assignmentId, studentId, submission) {
   }
 }
 
-/** 학생 셀프 체크표(퀘스트) 저장 (클라우드/로컬 양쪽 지원 + 체크표 자동 연동) */
+/** 학생 셀프 체크표(퀘스트) 저장 */
 async function persistSelfCheck(checkId, studentId, value) {
   if (dataMode === 'cloud' && cloudClient) {
     const target = (classData.selfChecks || []).find((c) => c.id === checkId);
@@ -133,7 +134,7 @@ async function persistSelfCheck(checkId, studentId, value) {
   }
 }
 
-/** 사이버지식정보방 세션 및 코인 변동 저장 (클라우드/로컬 양쪽) */
+/** 사이버지식정보방 세션 및 코인 변동 저장 */
 async function persistCyberState(studentId, { active, siteId = '', siteTitle = '', coinsAfter = null }) {
   if (classData.cyberRoom) {
     if (!classData.cyberRoom.coins) classData.cyberRoom.coins = {};
@@ -167,7 +168,7 @@ async function persistCyberState(studentId, { active, siteId = '', siteTitle = '
   }
 }
 
-/** 사이버지식정보방 즉시 접속 종료 (팝업 자동 닫기 + 워커/타이머 정리 + 사유 메시지 출력) */
+/** 사이버지식정보방 즉시 접속 종료 */
 async function terminateCyberSession(reasonMessage = '', silent = false) {
   const prev = activeCyberSession;
   if (!prev) return;
@@ -235,48 +236,50 @@ function computeGroupSummaries() {
   });
 }
 
-/** 학생 개인 기준 대시보드 요약 데이터 생성 */
+/** 학생 개인 기준 화면 모델 생성 */
 function buildStudentDashboardModel(me) {
   const assignments = [...(classData.assignments || [])]
     .filter((a) => !Array.isArray(a.targetStudentIds) || a.targetStudentIds.length === 0 || a.targetStudentIds.includes(me.id))
     .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
+  // 지금 할 과제: 미마감 미제출 과제 + 다시제출 요청 과제 + 실시간 진행 중 퀴즈
   const todoList = assignments.filter((a) => {
     const sub = allSubmissions[a.id]?.[me.id];
-    return !sub || sub.status === 'redo';
+    if (sub?.status === 'redo') return true;
+    if (a.closed) return false;
+    return !sub;
   });
-  const redoList = todoList.filter((a) => allSubmissions[a.id]?.[me.id]?.status === 'redo');
-  const liveQuizzes = assignments.filter((a) => a.kind === 'quiz' && a.quizMode === 'live' && a.liveQuiz?.active && !a.closed);
+
+  // 실시간 진행 중 퀴즈를 최우선 정렬
+  todoList.sort((a, b) => {
+    const aLive = a.kind === 'quiz' && a.quizMode === 'live' && a.liveQuiz?.active ? 1 : 0;
+    const bLive = b.kind === 'quiz' && b.quizMode === 'live' && b.liveQuiz?.active ? 1 : 0;
+    return bLive - aLive;
+  });
 
   const doneList = assignments.filter((a) => {
     const sub = allSubmissions[a.id]?.[me.id];
     return Boolean(sub) && sub.status !== 'redo';
   });
-  const gradedCount = doneList.filter((a) => allSubmissions[a.id]?.[me.id]?.status === 'graded').length;
-  const feedbackItems = assignments
-    .map((a) => ({ asg: a, sub: allSubmissions[a.id]?.[me.id] }))
-    .filter((x) => Boolean(x.sub?.feedback))
-    .sort((a, b) => (b.sub.updatedAt || b.sub.submittedAt || 0) - (a.sub.updatedAt || a.sub.submittedAt || 0));
+  const feedbackCount = doneList.filter((a) => Boolean(allSubmissions[a.id]?.[me.id]?.feedback)).length;
 
+  // 교사가 '우리 반 공유(shared)'로 허용한 과제만 노출
   const galleryList = assignments.filter((a) => a.visibility === 'shared');
 
+  // 교사가 태블릿 전송을 허용한 내 퀘스트만 노출
   const myQuests = [...(classData.selfChecks || [])]
     .filter((sc) => sc.sendToTablet !== false)
     .filter((sc) => !Array.isArray(sc.targetStudentIds) || sc.targetStudentIds.length === 0 || sc.targetStudentIds.includes(me.id))
-    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-
-  const completedQuestCount = myQuests.filter((sc) => {
-    const raw = sc.entries?.[me.id];
-    if (sc.mode === 'count') {
-      const targetCnt = Math.max(1, Number(sc.targetCount) || 1);
-      return Number(raw || 0) >= targetCnt;
-    }
-    return Boolean(raw);
-  }).length;
+    .sort((a, b) => {
+      const doneA = a.mode === 'count' ? Number(a.entries?.[me.id] || 0) >= Math.max(1, Number(a.targetCount) || 1) : Boolean(a.entries?.[me.id]);
+      const doneB = b.mode === 'count' ? Number(b.entries?.[me.id] || 0) >= Math.max(1, Number(b.targetCount) || 1) : Boolean(b.entries?.[me.id]);
+      return Number(doneA) - Number(doneB);
+    });
 
   const cr = classData.cyberRoom || {};
   const cyberAllowed = isStudentCyberAllowed(cr, me);
   const cyberSites = (cr.sites || []).filter((s) => s.enabled !== false);
+  const showCyberSection = cyberAllowed && cyberSites.length > 0;
   const myCoins = getStudentCyberCoins(cr, me.id);
 
   const groupSummaries = computeGroupSummaries();
@@ -286,21 +289,18 @@ function buildStudentDashboardModel(me) {
   const starsPerEgg = Math.max(5, Number(classData.starsPerEgg) || 10);
   const filledStars = Math.min(starsPerEgg, Math.max(0, Number(classData.growth?.pendingTrailCount) || 0));
   const goals = [...(classData.growth?.goals || [])].sort((a, b) => (Number(a.targetEggs) || 0) - (Number(b.targetEggs) || 0));
-  const nextGoal = goals.find((g) => (Number(g.targetEggs) || 0) > eggs) || goals[goals.length - 1] || null;
+  const nextGoal = goals.find((g) => (Number(g.targetEggs) || 0) > eggs) || null;
 
   return {
     assignments,
     todoList,
-    redoList,
-    liveQuizzes,
     doneList,
-    gradedCount,
-    feedbackItems,
+    feedbackCount,
     galleryList,
     myQuests,
-    completedQuestCount,
     cyberAllowed,
     cyberSites,
+    showCyberSection,
     myCoins,
     groupSummaries,
     myGroupSummary,
@@ -321,6 +321,40 @@ function openAssignment(me, asgId, originView = activeView) {
   render();
 }
 
+function bindFirestoreAssetLinks(container) {
+  container.querySelectorAll('[data-fs-open]').forEach((aEl) => {
+    const raw = aEl.dataset.fsOpen || '';
+    if (raw.startsWith('fsasset://')) {
+      aEl.onclick = async (ev) => {
+        ev.preventDefault();
+        try {
+          const url = await resolveFirestoreAssetUrl(raw);
+          window.open(url, '_blank', 'noopener');
+        } catch (err) {
+          showStToast(`파일 열기 실패: ${err.message}`);
+        }
+      };
+    }
+  });
+  container.querySelectorAll('[data-fs-dl]').forEach((aEl) => {
+    const raw = aEl.dataset.fsDl || '';
+    if (raw.startsWith('fsasset://')) {
+      aEl.onclick = async (ev) => {
+        ev.preventDefault();
+        try {
+          const url = await resolveFirestoreAssetUrl(raw);
+          const tmp = document.createElement('a');
+          tmp.href = url;
+          tmp.download = aEl.dataset.fsName || 'attachment';
+          tmp.click();
+        } catch (err) {
+          showStToast(`다운로드 실패: ${err.message}`);
+        }
+      };
+    }
+  });
+}
+
 function render() {
   const me = getCurrentStudent();
   if (!me) {
@@ -329,7 +363,6 @@ function render() {
     return;
   }
 
-  // 사이버지식정보방 이용 중이라면 교사 원격 차단 여부만 확인하고 iframe 리로드를 방지
   if (activeCyberSession) {
     const cr = classData.cyberRoom || {};
     const stillAllowed = isStudentCyberAllowed(cr, me);
@@ -356,25 +389,25 @@ function render() {
     activeAssignmentId = null;
   }
 
-  if (activeView === 'dashboard') {
-    renderDashboard(me);
+  if (activeView === 'done' || activeView === 'growth') {
+    renderSubOverlayView(me);
   } else {
-    renderSectionView(me);
+    renderDashboard(me);
   }
 }
 
-/** 1. 아이디 · 비밀번호 로그인 화면 (터치 친화형) */
+/** 1. 클래스123 스타일 로그인 화면 */
 function renderLogin() {
   appEl.innerHTML = `
     <div class="st-login-screen">
       <form class="st-login-wrap" id="st-login-form">
         <div class="st-login-topbar">
-          <span>🌱 클래스레볼루션2 · 학생 대시보드</span>
+          <span>🌱 ${esc(classData.className || '클래스123')} · 학생 로그인</span>
+          <span class="st-login-mode-tag">${dataMode === 'cloud' ? '☁️ 실시간 연결' : '💻 로컬 모드'}</span>
         </div>
         <div class="st-login-body">
-          <span class="st-login-badge">${dataMode === 'cloud' ? '☁️ 학급 서버 연결됨' : '💻 로컬 학급 연결됨'}</span>
-          <h1>${esc(classData.className || '클래스레볼루션2')}</h1>
-          <p class="st-login-sub">선생님이 알려주신 아이디와 비밀번호를 입력해 내 대시보드로 들어가세요.</p>
+          <h1>반가워요! 내 화면으로 입장하세요</h1>
+          <p class="st-login-sub">선생님이 알려주신 아이디와 비밀번호를 입력해 주세요.</p>
           ${loginError ? `<p class="st-error" role="alert">${esc(loginError)}</p>` : ''}
           <label class="st-field">
             <span>아이디</span>
@@ -384,10 +417,10 @@ function renderLogin() {
             <span>비밀번호</span>
             <div class="st-pw-wrap">
               <input type="password" name="loginPw" id="st-login-pw" autocomplete="current-password" placeholder="비밀번호 입력" required>
-              <button type="button" class="st-pw-toggle" id="st-toggle-pw" aria-label="비밀번호 표시 전환">보기</button>
+              <button type="button" class="st-pw-toggle" id="st-toggle-pw">보기</button>
             </div>
           </label>
-          <button type="submit" class="st-btn is-primary" style="margin-top:6px;width:100%;font-size:16px;">내 대시보드 입장하기</button>
+          <button type="submit" class="st-btn is-primary" style="margin-top:6px;width:100%;">입장하기</button>
         </div>
       </form>
     </div>
@@ -432,47 +465,71 @@ function renderLogin() {
     activeAssignmentId = null;
     saveSession(found.id);
     playSound('restoreDone');
-    showStToast(`${found.name} 학생, 반가워요!`);
     render();
   };
 }
 
-/** 공통 상단 헤더 (쑥쑥점수 + 코인 + 모둠 배지 + 홈 복귀 버튼) */
-function renderHeader(me, model, showHomeBtn = false) {
-  const myGroupName = model.myGroupSummary?.group?.name || '';
-  const myGroupScore = model.myGroupSummary?.total ?? null;
+/** 상단 단일 클래스123 프로필 · 3대 점수 바 (캐릭터 · 내점수 · 모둠점수 · 학급점수 단 1회 표시, 중복 없음) */
+function renderTopBar(me, m, showHomeBtn = false) {
+  const myGroupName = m.myGroupSummary?.group?.name || '';
+  const myGroupScore = m.myGroupSummary ? m.myGroupSummary.total : null;
+  const starPct = Math.min(100, Math.round((m.filledStars / m.starsPerEgg) * 100));
+
   return `
-    <header class="st-header">
-      <div class="st-header-left">
+    <header class="st-c123-topbar">
+      <div class="st-c123-identity">
         ${showHomeBtn ? `
-          <button type="button" class="st-home-btn" id="st-btn-go-home">
-            <span>🏠</span>
-            <span>대시보드</span>
+          <button type="button" class="st-home-btn" id="st-btn-go-home" title="홈 화면으로">
+            ← 홈
           </button>
         ` : ''}
-        <div class="st-profile">
-          <img class="st-avatar" src="${getStillAvatarUrl(me.avatarId)}" alt="${esc(me.name)}">
-          <div class="st-profile-info">
-            <div class="st-profile-name-row">
-              <strong>${me.number}번 ${esc(me.name)}</strong>
-              ${myGroupName ? `<span class="st-group-chip">${esc(myGroupName)}</span>` : ''}
-            </div>
-            <span>${esc(classData.className || '우리 반')}${classData.motto ? ` · ${esc(classData.motto)}` : ''}</span>
+        <div class="st-c123-avatar-ring">
+          <img src="${getStillAvatarUrl(me.avatarId)}" alt="${esc(me.name)}">
+        </div>
+        <div class="st-c123-who">
+          <div class="st-c123-name-line">
+            <span class="st-c123-num">${me.number}번</span>
+            <strong>${esc(me.name)}</strong>
+            ${myGroupName ? `<span class="st-group-chip">${esc(myGroupName)}</span>` : ''}
           </div>
+          <span class="st-c123-class-txt">${esc(classData.className || '우리 반')}</span>
         </div>
       </div>
-      <div class="st-score-pills">
-        <span class="st-pill is-egg" title="우리 반 황금알">🥚 황금알 ${model.eggs}알</span>
-        ${myGroupName && myGroupScore !== null ? `<span class="st-pill is-group" title="${esc(myGroupName)} 점수">🏆 ${esc(myGroupName)} ${myGroupScore}점</span>` : ''}
-        <span class="st-pill is-net" title="내 쑥쑥점수">🌱 쑥쑥 ${me.score ?? 0}점</span>
-        <span class="st-pill is-coin" title="보유 사이버 코인">🪙 ${model.myCoins}코인</span>
+
+      <div class="st-c123-metrics" aria-label="내 점수 · 모둠점수 · 학급점수">
+        <div class="st-metric-box is-my">
+          <span class="st-metric-lbl">내 점수</span>
+          <strong class="st-metric-val ${(me.score ?? 0) < 0 ? 'is-neg' : ''}">${me.score ?? 0}<small>점</small></strong>
+        </div>
+
+        <button type="button" class="st-metric-box is-grp" data-goto-sub="growth" title="모둠 및 학급 목표 현황 보기">
+          <span class="st-metric-lbl">${myGroupName ? `${esc(myGroupName)} 점수` : '모둠점수'}</span>
+          <strong class="st-metric-val">${myGroupScore !== null ? `${myGroupScore}<small>점</small>` : '<small>-</small>'}</strong>
+        </button>
+
+        <button type="button" class="st-metric-box is-class" data-goto-sub="growth" title="우리 반 황금알 목표 보기">
+          <div class="st-metric-class-row">
+            <span class="st-metric-lbl">학급점수</span>
+            <span class="st-metric-trail">${m.filledStars}/${m.starsPerEgg}</span>
+          </div>
+          <strong class="st-metric-val">🥚 ${m.eggs}<small>알</small></strong>
+          <div class="st-metric-bar"><i style="width:${starPct}%;"></i></div>
+        </button>
+      </div>
+
+      <div class="st-c123-actions">
+        ${m.doneList.length > 0 ? `
+          <button type="button" class="st-btn is-outline is-sm st-done-btn" data-goto-sub="done">
+            📬 제출함 ${m.doneList.length}${m.feedbackCount > 0 ? `<span class="st-fb-dot">피드백 ${m.feedbackCount}</span>` : ''}
+          </button>
+        ` : ''}
         <button type="button" class="st-btn is-outline is-sm" id="st-btn-logout">로그아웃</button>
       </div>
     </header>
   `;
 }
 
-function bindHeaderEvents() {
+function bindTopBarEvents() {
   const logoutBtn = appEl.querySelector('#st-btn-logout');
   if (logoutBtn) {
     logoutBtn.onclick = () => {
@@ -492,322 +549,183 @@ function bindHeaderEvents() {
       render();
     };
   }
+  appEl.querySelectorAll('[data-goto-sub]').forEach((btn) => {
+    btn.onclick = () => {
+      const target = btn.dataset.gotoSub;
+      activeAssignmentId = null;
+      activeView = activeView === target ? 'dashboard' : target;
+      render();
+    };
+  });
 }
 
-/** 2. 학생 홈 대시보드 (4대 점수 요약 타일 + 벤토 카드 허브) */
+/** 2. 무스크롤 학생 메인 화면: [지금 할 일] + [교사가 허용한 활동(있을 때만 표시)] */
 function renderDashboard(me) {
   const m = buildStudentDashboardModel(me);
-  const starPct = Math.min(100, Math.round((m.filledStars / m.starsPerEgg) * 100));
-  const myGroupName = m.myGroupSummary ? m.myGroupSummary.group.name : '미배정';
-  const myGroupScore = m.myGroupSummary ? m.myGroupSummary.total : 0;
-
-  const urgentTodoPreview = m.todoList.slice(0, 2);
-  const questPreview = [...m.myQuests]
-    .sort((a, b) => {
-      const doneA = a.mode === 'count' ? Number(a.entries?.[me.id] || 0) >= Math.max(1, Number(a.targetCount) || 1) : Boolean(a.entries?.[me.id]);
-      const doneB = b.mode === 'count' ? Number(b.entries?.[me.id] || 0) >= Math.max(1, Number(b.targetCount) || 1) : Boolean(b.entries?.[me.id]);
-      return Number(doneA) - Number(doneB);
-    })
-    .slice(0, 2);
-
-  const latestFb = m.feedbackItems[0] || null;
+  const hasAllowedExtras = m.showCyberSection || m.galleryList.length > 0;
+  const pendingQuestList = m.myQuests;
+  const totalTodoCount = m.todoList.length + pendingQuestList.filter((sc) => {
+    if (sc.mode === 'count') return Number(sc.entries?.[me.id] || 0) < Math.max(1, Number(sc.targetCount) || 1);
+    return !Boolean(sc.entries?.[me.id]);
+  }).length;
 
   appEl.innerHTML = `
-    ${renderHeader(me, m, false)}
-    <main class="st-main">
+    <div class="st-viewport-shell">
+      ${renderTopBar(me, m, false)}
+
       ${cyberTerminateMsg ? `
-        <div class="st-cyber-alert" role="alert">
-          <div>
-            <strong>⛔ 사이버지식정보방 접속이 종료되었습니다</strong>
-            <p>${esc(cyberTerminateMsg)}</p>
-          </div>
+        <div class="st-cyber-alert-inline" role="alert">
+          <span>⛔ <strong>사이버지식정보방 종료:</strong> ${esc(cyberTerminateMsg)}</span>
           <button type="button" class="st-btn is-outline is-sm" id="btn-dismiss-cy-alert">확인</button>
         </div>
       ` : ''}
 
-      ${(m.liveQuizzes.length > 0 || m.redoList.length > 0) ? `
-        <section class="st-urgent-stack" aria-label="바로 확인 알림">
-          ${m.liveQuizzes.map((qz) => `
-            <button type="button" class="st-urgent-card is-live" data-quick-work="${qz.id}" data-origin="todo">
-              <div class="st-urgent-left">
-                <span class="st-live-dot" aria-hidden="true"></span>
-                <div>
-                  <strong>🔴 지금 실시간 퀴즈가 진행 중이에요! · ${esc(qz.title)}</strong>
-                  <span>현재 ${(qz.liveQuiz?.currentIndex ?? 0) + 1}번 문항 진행 중 — 카드를 터치해 바로 참여하세요</span>
-                </div>
+      <main class="st-c123-stage ${hasAllowedExtras ? 'has-side' : 'is-single'}">
+        <!-- 좌측(또는 전체): 지금 할 일 (과제 + 내 퀘스트 통합, 바깥 스크롤 없음) -->
+        <section class="st-panel st-todo-panel" aria-label="지금 할 일">
+          <div class="st-panel-head">
+            <div class="st-panel-title">
+              <h2>📋 지금 할 일</h2>
+              <span class="st-count-pill ${totalTodoCount > 0 ? 'is-alert' : 'is-ok'}">
+                ${totalTodoCount > 0 ? `${totalTodoCount}개 남음` : '모두 완료'}
+              </span>
+            </div>
+            ${m.nextGoal ? `
+              <span class="st-goal-hint">🎯 학급 목표 ${m.nextGoal.targetEggs}알: ${esc(m.nextGoal.reward)}</span>
+            ` : ''}
+          </div>
+
+          <div class="st-panel-body">
+            ${(m.todoList.length === 0 && pendingQuestList.length === 0) ? `
+              <div class="st-empty-center">
+                <img src="${getStillAvatarUrl(me.avatarId)}" alt="" class="st-empty-avatar">
+                <strong>지금 해야 할 과제나 퀘스트가 없어요!</strong>
+                <span>선생님이 새 활동을 열면 이 화면에 바로 나타납니다.</span>
               </div>
-              <span class="st-urgent-cta">바로 참여하기 ›</span>
-            </button>
-          `).join('')}
-          ${m.redoList.map((rd) => `
-            <button type="button" class="st-urgent-card is-redo" data-quick-work="${rd.id}" data-origin="todo">
-              <div class="st-urgent-left">
-                <span style="font-size:24px;">🔄</span>
-                <div>
-                  <strong>선생님이 다시 제출을 요청한 과제가 있어요 · ${esc(rd.title)}</strong>
-                  <span>${rd.dueDate ? `마감: ${esc(rd.dueDate)} · ` : ''}피드백을 확인하고 수정해서 제출해 보세요</span>
-                </div>
+            ` : `
+              <div class="st-todo-compact-grid">
+                ${m.todoList.map((a) => {
+                  const sub = allSubmissions[a.id]?.[me.id];
+                  const isLive = a.kind === 'quiz' && a.quizMode === 'live' && a.liveQuiz?.active;
+                  const isRedo = sub?.status === 'redo';
+                  const kindBadge = isLive
+                    ? '🔴 실시간 퀴즈'
+                    : a.kind === 'worksheet'
+                      ? '📝 워크시트'
+                      : a.kind === 'quiz'
+                        ? '⚡ 퀴즈'
+                        : '📎 과제';
+                  return `
+                    <button type="button" class="st-task-item ${isLive ? 'is-live' : ''} ${isRedo ? 'is-redo' : ''}" data-open-work="${a.id}">
+                      <div class="st-task-top">
+                        <span class="st-task-kind">${kindBadge}${a.subject ? ` · ${esc(a.subject)}` : ''}</span>
+                        <span class="st-task-state">${isRedo ? '다시 제출' : (a.dueDate ? `~${esc(a.dueDate)}` : '시작하기 ›')}</span>
+                      </div>
+                      <strong class="st-task-title">${esc(a.title)}</strong>
+                      ${a.description ? `<span class="st-task-desc">${esc(a.description)}</span>` : ''}
+                    </button>
+                  `;
+                }).join('')}
+
+                ${pendingQuestList.map((sc) => {
+                  const isCount = sc.mode === 'count';
+                  const targetCnt = Math.max(1, Number(sc.targetCount) || 1);
+                  const raw = sc.entries?.[me.id];
+                  const cnt = Number(raw || 0);
+                  const done = isCount ? cnt >= targetCnt : Boolean(raw);
+                  return `
+                    <div class="st-quest-item ${done ? 'is-done' : ''}">
+                      <div class="st-quest-info">
+                        <span class="st-task-kind">🎯 셀프 체크</span>
+                        <strong class="st-task-title">${esc(sc.title)}</strong>
+                      </div>
+                      <div class="st-quest-ctrl">
+                        ${isCount ? `
+                          ${cnt > 0 ? `<button type="button" class="st-q-step" data-q-dec="${sc.id}">-</button>` : ''}
+                          <button type="button" class="st-q-main-btn ${done ? 'is-done' : ''}" data-q-inc="${sc.id}">
+                            ${done ? `✓ ${cnt}/${targetCnt}` : `+1 (${cnt}/${targetCnt})`}
+                          </button>
+                        ` : `
+                          <button type="button" class="st-q-main-btn ${done ? 'is-done' : ''}" data-q-toggle="${sc.id}">
+                            ${done ? '✓ 완료됨' : '완료 체크'}
+                          </button>
+                        `}
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
               </div>
-              <span class="st-urgent-cta">과제 열기 ›</span>
-            </button>
-          `).join('')}
+            `}
+          </div>
         </section>
-      ` : ''}
 
-      <!-- 상단 점수 요약 히어로 카드: 황금알 · 모둠점수 · 개인 쑥쑥점수 · 코인 -->
-      <section class="st-status-hero" aria-label="우리 반 및 내 점수 현황">
-        <div class="st-status-hero-top">
-          <div class="st-hero-greeting">
-            <div class="st-hero-avatar-box">
-              <img src="${getStillAvatarUrl(me.avatarId)}" alt="${esc(me.name)}">
-            </div>
-            <div>
-              <h2>${esc(me.name)} 학생, 오늘도 쑥쑥 자라볼까요?</h2>
-              <p>${m.todoList.length > 0 ? `오늘 남은 할 과제가 ${m.todoList.length}건 있어요. 아래 카드를 터치해 시작해 보세요!` : '오늘 할 과제를 모두 마쳤어요! 퀘스트나 친구 작품도 둘러보세요.'}</p>
-            </div>
-          </div>
-          ${m.nextGoal ? `
-            <button type="button" class="st-hero-goal-pill" data-goto-view="growth" title="우리 반 황금알 목표 보기">
-              <span>🎯 다음 학급 목표: <strong>${m.nextGoal.targetEggs}알</strong> · ${esc(m.nextGoal.reward)}</span>
-              <span>›</span>
-            </button>
-          ` : ''}
-        </div>
-
-        <div class="st-stat-tiles">
-          <button type="button" class="st-stat-tile is-egg-tile is-clickable" data-goto-view="growth">
-            <div class="st-stat-icon" aria-hidden="true">🥚</div>
-            <div class="st-stat-info">
-              <span class="st-stat-label">우리 반 황금알</span>
-              <div class="st-stat-value">${m.eggs}<small>알 · 별길 ${m.filledStars}/${m.starsPerEgg}</small></div>
-              <div class="st-stat-subbar"><i style="width:${starPct}%;"></i></div>
-            </div>
-          </button>
-
-          <button type="button" class="st-stat-tile is-group-tile is-clickable" data-goto-view="growth">
-            <div class="st-stat-icon" aria-hidden="true">🏆</div>
-            <div class="st-stat-info">
-              <span class="st-stat-label">모둠 점수 (${esc(myGroupName)})</span>
-              <div class="st-stat-value">${m.myGroupSummary ? `${myGroupScore}<small>점</small>` : `<small>소속 모둠 없음</small>`}</div>
-            </div>
-          </button>
-
-          <div class="st-stat-tile is-net-tile">
-            <div class="st-stat-icon" aria-hidden="true">🌱</div>
-            <div class="st-stat-info">
-              <span class="st-stat-label">내 쑥쑥점수</span>
-              <div class="st-stat-value">${me.score ?? 0}<small>점</small></div>
-            </div>
-          </div>
-
-          <button type="button" class="st-stat-tile is-coin-tile is-clickable" data-goto-view="cyber">
-            <div class="st-stat-icon" aria-hidden="true">🪙</div>
-            <div class="st-stat-info">
-              <span class="st-stat-label">내 사이버 코인</span>
-              <div class="st-stat-value">${m.myCoins}<small>코인</small></div>
-            </div>
-          </button>
-        </div>
-      </section>
-
-      <!-- 벤토 카드 대시보드 영역 (터치 진입형) -->
-      <section class="st-bento-grid" aria-label="학생 활동 대시보드 메뉴">
-        <!-- 카드 1: 오늘 할 과제 (Wide 7칸) -->
-        <article class="st-dash-card span-7 theme-todo" role="button" tabindex="0" data-goto-view="todo">
-          <div class="st-dash-head">
-            <div class="st-dash-title-group">
-              <div class="st-dash-icon"><img src="assets/visuals/icon-assignment.svg" alt="" width="28" height="28"></div>
-              <div class="st-dash-title-txt">
-                <h3>오늘 할 과제</h3>
-                <p>워크시트 · 퀴즈 · 사진 제출 과제</p>
-              </div>
-            </div>
-            <div class="st-dash-head-right">
-              <span class="st-count-pill ${m.todoList.length > 0 ? 'is-alert' : 'is-ok'}">
-                ${m.todoList.length > 0 ? `${m.todoList.length}건 남음` : '모두 완료!'}
-              </span>
-              <span class="st-dash-arrow" aria-hidden="true">›</span>
-            </div>
-          </div>
-
-          ${urgentTodoPreview.length > 0 ? `
-            <div class="st-dash-preview-list">
-              ${urgentTodoPreview.map((a) => {
-                const sub = allSubmissions[a.id]?.[me.id];
-                const kindIcon = a.kind === 'worksheet' ? '📝' : a.kind === 'quiz' ? '⚡' : '📎';
-                return `
-                  <button type="button" class="st-mini-item" data-quick-work="${a.id}" data-origin="todo">
-                    <span class="st-mini-item-title">${kindIcon} ${esc(a.title)}</span>
-                    <span class="st-mini-item-sub">${sub?.status === 'redo' ? '🔄 다시제출' : (a.dueDate ? `~${esc(a.dueDate)}` : '바로 풀기 ›')}</span>
-                  </button>
-                `;
-              }).join('')}
-            </div>
-          ` : `
-            <div class="st-dash-empty-box">
-              <span style="font-size:22px;">🎉</span>
-              <span>밀린 과제가 하나도 없어요! 참 잘했어요.</span>
-            </div>
-          `}
-
-          <div class="st-dash-footer">
-            <span>배정된 전체 과제 ${m.assignments.length}건</span>
-            <span class="st-dash-cta-txt">할 과제 보러가기 ›</span>
-          </div>
-        </article>
-
-        <!-- 카드 2: 내 퀘스트 (5칸 · 인라인 원터치 체크 지원) -->
-        <article class="st-dash-card span-5 theme-quest" role="button" tabindex="0" data-goto-view="quests">
-          <div class="st-dash-head">
-            <div class="st-dash-title-group">
-              <div class="st-dash-icon"><img src="assets/visuals/icon-quest.svg" alt="" width="28" height="28"></div>
-              <div class="st-dash-title-txt">
-                <h3>내 퀘스트</h3>
-                <p>스스로 실천하고 바로 터치 체크</p>
-              </div>
-            </div>
-            <div class="st-dash-head-right">
-              <span class="st-count-pill ${m.myQuests.length > 0 && m.completedQuestCount === m.myQuests.length ? 'is-ok' : ''}">
-                ${m.completedQuestCount} / ${m.myQuests.length} 완료
-              </span>
-              <span class="st-dash-arrow" aria-hidden="true">›</span>
-            </div>
-          </div>
-
-          ${questPreview.length > 0 ? `
-            <div class="st-dash-preview-list">
-              ${questPreview.map((sc) => {
-                const isCount = sc.mode === 'count';
-                const targetCnt = Math.max(1, Number(sc.targetCount) || 1);
-                const raw = sc.entries?.[me.id];
-                const cnt = Number(raw || 0);
-                const done = isCount ? cnt >= targetCnt : Boolean(raw);
-                return `
-                  <div class="st-inline-quest-row ${done ? 'is-done' : ''}" data-stop-card>
-                    <span class="st-inline-quest-title">${done ? '✓ ' : '🎯 '}${esc(sc.title)}</span>
-                    ${isCount ? `
-                      <button type="button" class="st-inline-quest-btn" data-q-inc="${sc.id}">
-                        ${done ? `달성 (${cnt}/${targetCnt})` : `+1 (${cnt}/${targetCnt})`}
-                      </button>
-                    ` : `
-                      <button type="button" class="st-inline-quest-btn" data-q-toggle="${sc.id}">
-                        ${done ? '완료됨' : '체크'}
-                      </button>
-                    `}
+        <!-- 우측: 선생님이 허용한 항목만 표시 (허용된 게 없으면 아예 렌더링하지 않음) -->
+        ${hasAllowedExtras ? `
+          <aside class="st-side-column" aria-label="선생님이 허용한 활동">
+            ${m.showCyberSection ? `
+              <section class="st-panel st-allowed-panel">
+                <div class="st-panel-head">
+                  <div class="st-panel-title">
+                    <h2>💻 사이버지식정보방</h2>
+                    <span class="st-pill is-coin">🪙 ${m.myCoins}코인</span>
                   </div>
-                `;
-              }).join('')}
-            </div>
-          ` : `
-            <div class="st-dash-empty-box">
-              <span style="font-size:20px;">🌱</span>
-              <span>현재 진행 중인 내 퀘스트가 없습니다.</span>
-            </div>
-          `}
+                </div>
+                <div class="st-panel-body">
+                  <div class="st-allowed-list">
+                    ${m.cyberSites.map((site) => {
+                      const entryCost = Math.max(0, Number(site.entryCost) || 0);
+                      const perMin = Math.max(0, Number(site.coinPerMin) ?? 1);
+                      const canEnter = m.myCoins >= entryCost && (perMin === 0 || m.myCoins > entryCost);
+                      const costTxt = entryCost === 0 && perMin === 0
+                        ? '무료'
+                        : `${entryCost > 0 ? `입장 ${entryCost} · ` : ''}${perMin > 0 ? `분당 ${perMin}코인` : ''}`;
+                      return `
+                        <div class="st-site-row">
+                          <div class="st-site-meta">
+                            <strong>${esc(site.title)}</strong>
+                            <span>${esc(site.category || '학습')} · ${costTxt}</span>
+                          </div>
+                          <button type="button" class="st-btn ${canEnter ? 'is-primary' : 'is-outline'} is-sm" data-enter-cyber="${site.id}" ${canEnter ? '' : 'disabled'}>
+                            ${canEnter ? '입장' : '코인부족'}
+                          </button>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                </div>
+              </section>
+            ` : ''}
 
-          <div class="st-dash-footer">
-            <span>오늘의 자기관리 미션</span>
-            <span class="st-dash-cta-txt">퀘스트 전체보기 ›</span>
-          </div>
-        </article>
-
-        <!-- 카드 3: 사이버지식정보방 (4칸) -->
-        <article class="st-dash-card span-4 theme-cyber" role="button" tabindex="0" data-goto-view="cyber">
-          <div class="st-dash-head">
-            <div class="st-dash-title-group">
-              <div class="st-dash-icon"><img src="assets/visuals/icon-cyber.svg" alt="" width="28" height="28"></div>
-              <div class="st-dash-title-txt">
-                <h3>사이버지식정보방</h3>
-                <p>코인으로 학습·활동 사이트 입장</p>
-              </div>
-            </div>
-            <div class="st-dash-head-right">
-              <span class="st-count-pill ${m.cyberAllowed ? 'is-ok' : 'is-locked'}">
-                ${m.cyberAllowed ? '🟢 입장 가능' : '🔒 대기 중'}
-              </span>
-              <span class="st-dash-arrow" aria-hidden="true">›</span>
-            </div>
-          </div>
-
-          <div class="st-dash-empty-box" style="border-style:solid;background:${m.cyberAllowed ? '#f2faeb' : '#f7f6f1'};">
-            <span style="font-size:22px;">${m.cyberAllowed ? '🚀' : '⏳'}</span>
-            <span>
-              ${m.cyberAllowed
-                ? `이용 가능 사이트 <strong>${m.cyberSites.length}곳</strong> · 내 코인 <strong>${m.myCoins}개</strong>`
-                : '선생님이 이용 시간을 열면 바로 입장할 수 있어요.'}
-            </span>
-          </div>
-
-          <div class="st-dash-footer">
-            <span>🪙 보유 ${m.myCoins}코인</span>
-            <span class="st-dash-cta-txt">사이버방 들어가기 ›</span>
-          </div>
-        </article>
-
-        <!-- 카드 4: 제출함 & 선생님 피드백 (4칸) -->
-        <article class="st-dash-card span-4 theme-done" role="button" tabindex="0" data-goto-view="done">
-          <div class="st-dash-head">
-            <div class="st-dash-title-group">
-              <div class="st-dash-icon">📬</div>
-              <div class="st-dash-title-txt">
-                <h3>제출한 과제 · 피드백</h3>
-                <p>채점 결과와 선생님 코멘트 확인</p>
-              </div>
-            </div>
-            <div class="st-dash-head-right">
-              <span class="st-count-pill">${m.doneList.length}건 완료</span>
-              <span class="st-dash-arrow" aria-hidden="true">›</span>
-            </div>
-          </div>
-
-          ${latestFb ? `
-            <div class="st-fb-preview">
-              💬 <strong>${esc(latestFb.asg.title)}</strong>: "${esc(latestFb.sub.feedback)}"
-            </div>
-          ` : `
-            <div class="st-dash-empty-box">
-              <span style="font-size:20px;">✨</span>
-              <span>채점 완료 ${m.gradedCount}건 · 제출한 내 과제를 다시 볼 수 있어요.</span>
-            </div>
-          `}
-
-          <div class="st-dash-footer">
-            <span>피드백 도착 ${m.feedbackItems.length}건</span>
-            <span class="st-dash-cta-txt">제출함 열기 ›</span>
-          </div>
-        </article>
-
-        <!-- 카드 5: 친구 작품 갤러리 (4칸) -->
-        <article class="st-dash-card span-4 theme-gallery" role="button" tabindex="0" data-goto-view="gallery">
-          <div class="st-dash-head">
-            <div class="st-dash-title-group">
-              <div class="st-dash-icon">🖼️</div>
-              <div class="st-dash-title-txt">
-                <h3>친구 작품 갤러리</h3>
-                <p>우리 반 친구들의 멋진 과제 감상</p>
-              </div>
-            </div>
-            <div class="st-dash-head-right">
-              <span class="st-count-pill">${m.galleryList.length}개 공개</span>
-              <span class="st-dash-arrow" aria-hidden="true">›</span>
-            </div>
-          </div>
-
-          <div class="st-dash-empty-box">
-            <span style="font-size:20px;">🎨</span>
-            <span>${m.galleryList.length > 0 ? `공유된 과제 ${m.galleryList.length}개의 친구 작품을 구경해 보세요!` : '선생님이 공개한 공유 과제가 여기에 모입니다.'}</span>
-          </div>
-
-          <div class="st-dash-footer">
-            <span>우리 반 공유 전시관</span>
-            <span class="st-dash-cta-txt">작품 보러가기 ›</span>
-          </div>
-        </article>
-      </section>
-    </main>
+            ${m.galleryList.length > 0 ? `
+              <section class="st-panel st-allowed-panel">
+                <div class="st-panel-head">
+                  <div class="st-panel-title">
+                    <h2>🖼️ 친구 작품 공유</h2>
+                    <span class="st-count-pill">${m.galleryList.length}개</span>
+                  </div>
+                </div>
+                <div class="st-panel-body">
+                  <div class="st-allowed-list">
+                    ${m.galleryList.map((gAsg) => `
+                      <button type="button" class="st-site-row is-clickable" data-open-gallery="${gAsg.id}">
+                        <div class="st-site-meta">
+                          <strong>${esc(gAsg.title)}</strong>
+                          <span>우리 반 친구 작품 보기</span>
+                        </div>
+                        <span class="st-go-arrow">›</span>
+                      </button>
+                    `).join('')}
+                  </div>
+                </div>
+              </section>
+            ` : ''}
+          </aside>
+        ` : ''}
+      </main>
+    </div>
   `;
 
-  bindHeaderEvents();
+  bindTopBarEvents();
 
   const dismissBtn = appEl.querySelector('#btn-dismiss-cy-alert');
   if (dismissBtn) {
@@ -817,37 +735,22 @@ function renderDashboard(me) {
     };
   }
 
-  // 인라인 영역 이벤트 버블링 차단
-  appEl.querySelectorAll('[data-stop-card]').forEach((el) => {
-    el.onclick = (e) => e.stopPropagation();
+  appEl.querySelectorAll('[data-open-work]').forEach((btn) => {
+    btn.onclick = () => openAssignment(me, btn.dataset.openWork, 'dashboard');
   });
 
-  // 과제 원터치 바로 열기 (긴급 카드 · 미리보기 칩)
-  appEl.querySelectorAll('[data-quick-work]').forEach((btn) => {
-    btn.onclick = (e) => {
-      e.stopPropagation();
-      openAssignment(me, btn.dataset.quickWork, btn.dataset.origin || 'dashboard');
+  appEl.querySelectorAll('[data-open-gallery]').forEach((btn) => {
+    btn.onclick = () => openAssignment(me, btn.dataset.openGallery, 'gallery');
+  });
+
+  appEl.querySelectorAll('[data-enter-cyber]').forEach((btn) => {
+    btn.onclick = () => {
+      const site = m.cyberSites.find((x) => x.id === btn.dataset.enterCyber);
+      if (site) startCyberSession(me, site);
     };
   });
 
-  // 대시보드 내 퀘스트 원터치 체크
   bindQuestActions(me, m.myQuests);
-
-  // 대시보드 카드 터치·키보드로 세부 섹션 진입
-  appEl.querySelectorAll('[data-goto-view]').forEach((el) => {
-    const go = () => {
-      activeView = el.dataset.gotoView;
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      render();
-    };
-    el.onclick = go;
-    el.onkeydown = (ev) => {
-      if (ev.key === 'Enter' || ev.key === ' ') {
-        ev.preventDefault();
-        go();
-      }
-    };
-  });
 }
 
 function bindQuestActions(me, myQuests) {
@@ -859,7 +762,6 @@ function bindQuestActions(me, myQuests) {
       const next = !Boolean(sc.entries?.[me.id]);
       await persistSelfCheck(sc.id, me.id, next);
       playSound(next ? 'pickResult' : 'cardFlip');
-      showStToast(next ? `✓ '${sc.title}' 완료 체크!` : `'${sc.title}' 체크를 취소했습니다.`);
       render();
     };
   });
@@ -874,7 +776,6 @@ function bindQuestActions(me, myQuests) {
       const next = cur >= targetCnt ? targetCnt : cur + 1;
       await persistSelfCheck(sc.id, me.id, next);
       playSound(next >= targetCnt ? 'fanfare' : 'tick');
-      showStToast(next >= targetCnt ? `🎉 '${sc.title}' 목표 달성!` : `'${sc.title}' ${next}/${targetCnt}회 체크!`);
       render();
     };
   });
@@ -893,247 +794,100 @@ function bindQuestActions(me, myQuests) {
   });
 }
 
-/** 3. 세부 섹션 화면 (할 과제 / 내 퀘스트 / 사이버방 / 제출함 / 친구 작품 / 황금알·모둠점수) */
-function renderSectionView(me) {
+/** 3. 보조 상세 화면: 제출함·피드백 확인(done) / 모둠·학급 목표 현황(growth) */
+function renderSubOverlayView(me) {
   const m = buildStudentDashboardModel(me);
-  const list = activeView === 'todo' ? m.todoList : activeView === 'done' ? m.doneList : m.galleryList;
-  const starPct = Math.min(100, Math.round((m.filledStars / m.starsPerEgg) * 100));
 
   appEl.innerHTML = `
-    ${renderHeader(me, m, true)}
-    <main class="st-main">
-      ${cyberTerminateMsg ? `
-        <div class="st-cyber-alert" role="alert">
-          <div>
-            <strong>⛔ 접속이 종료되었습니다</strong>
-            <p>${esc(cyberTerminateMsg)}</p>
-          </div>
-          <button type="button" class="st-btn is-outline is-sm" id="btn-dismiss-cy-alert">확인</button>
-        </div>
-      ` : ''}
-
-      <nav class="st-subnav-bar" aria-label="영역 빠른 이동">
-        <div class="st-subnav-pills">
-          <button type="button" class="st-subnav-pill" data-st-nav="dashboard">🏠 홈 대시보드</button>
-          <button type="button" class="st-subnav-pill ${activeView === 'todo' ? 'is-active' : ''}" data-st-nav="todo">📝 할 과제 (${m.todoList.length})</button>
-          <button type="button" class="st-subnav-pill ${activeView === 'quests' ? 'is-active' : ''}" data-st-nav="quests">🎯 내 퀘스트 (${m.myQuests.length})</button>
-          <button type="button" class="st-subnav-pill ${activeView === 'cyber' ? 'is-active' : ''}" data-st-nav="cyber">💻 사이버방</button>
-          <button type="button" class="st-subnav-pill ${activeView === 'done' ? 'is-active' : ''}" data-st-nav="done">📬 제출함 (${m.doneList.length})</button>
-          <button type="button" class="st-subnav-pill ${activeView === 'gallery' ? 'is-active' : ''}" data-st-nav="gallery">🖼️ 친구 작품 (${m.galleryList.length})</button>
-          <button type="button" class="st-subnav-pill ${activeView === 'growth' ? 'is-active' : ''}" data-st-nav="growth">🥚 황금알·모둠</button>
-        </div>
-      </nav>
-
-      ${activeView === 'growth' ? `
-        <div class="st-growth-grid">
-          <section class="st-work-card">
-            <div class="st-work-head">
-              <h2>🥚 우리 반 황금알 · 목표 현황</h2>
-              <span class="st-pill is-egg">현재 ${m.eggs}알</span>
-            </div>
-            <p style="margin:0;font-size:14px;color:var(--text-sub);">
-              별길 진행도: <strong>${m.filledStars} / ${m.starsPerEgg}칸</strong> (별길이 가득 차면 황금알 1개가 늘어나요!)
-            </p>
-            <div class="st-stat-subbar" style="height:12px;"><i style="width:${starPct}%;"></i></div>
-            ${m.goals.length > 0 ? `
-              <div style="display:flex;flex-direction:column;gap:8px;margin-top:4px;">
-                ${m.goals.map((g) => {
-                  const achieved = m.eggs >= (Number(g.targetEggs) || 0);
-                  return `
-                    <div class="st-goal-item ${achieved ? 'is-achieved' : ''}">
-                      <strong style="font-size:14.5px;">${achieved ? '🎉' : '🎯'} ${g.targetEggs}알 목표 · ${esc(g.reward)}</strong>
-                      <span class="st-badge ${achieved ? 'is-graded' : 'is-todo'}">${achieved ? '달성 완료!' : `${Math.max(0, Number(g.targetEggs) - m.eggs)}알 남음`}</span>
-                    </div>
-                  `;
-                }).join('')}
+    <div class="st-viewport-shell">
+      ${renderTopBar(me, m, true)}
+      <main class="st-c123-stage is-single">
+        ${activeView === 'done' ? `
+          <section class="st-panel">
+            <div class="st-panel-head">
+              <div class="st-panel-title">
+                <h2>📬 내가 제출한 과제 · 선생님 피드백</h2>
+                <span class="st-count-pill">${m.doneList.length}건</span>
               </div>
-            ` : `<p style="margin:0;color:var(--text-sub);font-size:13.5px;">등록된 학급 보상 목표가 없습니다.</p>`}
-          </section>
-
-          <section class="st-work-card">
-            <div class="st-work-head">
-              <h2>🏆 우리 반 모둠 점수</h2>
-              ${m.myGroupSummary ? `<span class="st-pill is-group">내 모둠: ${esc(m.myGroupSummary.group.name)} (${m.myGroupSummary.total}점)</span>` : ''}
             </div>
-            ${m.groupSummaries.length > 0 ? `
-              <div class="st-group-rank-list">
-                ${m.groupSummaries.map((gs) => {
-                  const isMine = gs.group.id === me.groupId;
+            <div class="st-panel-body">
+              <div class="st-todo-compact-grid">
+                ${m.doneList.map((a) => {
+                  const sub = allSubmissions[a.id]?.[me.id];
+                  const isGraded = sub?.status === 'graded';
                   return `
-                    <div class="st-group-score-card ${isMine ? 'is-mine' : ''}">
-                      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-                        <strong>${esc(gs.group.name)}</strong>
-                        ${isMine ? `<span class="st-badge is-todo">내 모둠</span>` : ''}
+                    <button type="button" class="st-task-item" data-open-done="${a.id}">
+                      <div class="st-task-top">
+                        <span class="st-task-kind">${a.kind === 'worksheet' ? '📝 워크시트' : a.kind === 'quiz' ? '⚡ 퀴즈' : '📎 과제'}</span>
+                        <span class="st-badge ${isGraded ? 'is-graded' : 'is-sub'}">${isGraded ? '채점완료' : '제출완료'}</span>
                       </div>
-                      <div class="st-group-score-val">${gs.total}점</div>
-                      <span style="font-size:12px;color:var(--text-sub);font-weight:700;">모둠원 ${gs.memberCount}명</span>
-                    </div>
+                      <strong class="st-task-title">${esc(a.title)}</strong>
+                      ${sub?.feedback ? `<span class="st-fb-inline">💬 ${esc(sub.feedback)}</span>` : ''}
+                    </button>
                   `;
                 }).join('')}
               </div>
-            ` : `<p style="margin:0;color:var(--text-sub);font-size:13.5px;">아직 구성된 모둠이 없습니다.</p>`}
+            </div>
           </section>
-        </div>
-      ` : activeView === 'cyber' ? (
-        !m.cyberAllowed ? `
-          <div class="st-work-card" style="text-align:center;color:#7d7465;padding:46px 20px;align-items:center;">
-            <img src="assets/visuals/icon-cyber.svg" alt="" width="68" height="68" style="opacity:0.6;margin-bottom:6px;">
-            <strong style="font-size:18px;color:#4a4235;">🔒 현재 사이버지식정보방 접속이 제한되어 있습니다</strong>
-            <p style="margin:4px 0 0;font-size:14px;">선생님이 접속을 허용하면 이용 가능한 사이트 카드가 나타납니다.</p>
-          </div>
-        ` : m.cyberSites.length === 0 ? `
-          <div class="st-work-card" style="text-align:center;color:#7d7465;padding:46px 20px;align-items:center;">
-            <img src="assets/visuals/icon-cyber.svg" alt="" width="68" height="68" style="margin-bottom:6px;">
-            <strong style="font-size:17px;color:#4a4235;">등록된 사이버지식정보방 사이트가 없습니다.</strong>
-          </div>
         ` : `
-          <div class="st-cyber-banner">
-            <strong>💻 사이버지식정보방 이용 가능</strong>
-            <span>현재 보유 코인: <b>🪙 ${m.myCoins}코인</b> · 입장 후 지정된 사이트를 벗어나거나 코인/시간이 만료되면 자동 종료됩니다.</span>
-          </div>
-          <div class="st-card-grid">
-            ${m.cyberSites.map((site) => {
-              const entryCost = Math.max(0, Number(site.entryCost) || 0);
-              const perMin = Math.max(0, Number(site.coinPerMin) ?? 1);
-              const limitMin = Math.max(0, Number(site.timeLimitMin) || 0);
-              const canEnter = m.myCoins >= entryCost && (perMin === 0 || m.myCoins > entryCost);
-              return `
-                <article class="st-card" style="cursor:default;">
-                  <div class="st-card-meta">
-                    <span style="display:inline-flex;align-items:center;gap:6px;">
-                      <img src="assets/visuals/icon-cyber.svg" alt="" width="20" height="20">
-                      ${esc(site.category || '학습')}
-                    </span>
-                    <span class="st-badge ${perMin === 0 && entryCost === 0 ? 'is-graded' : 'is-todo'}">
-                      ${entryCost > 0 ? `입장 ${entryCost}코인 · ` : ''}${perMin > 0 ? `분당 ${perMin}코인` : '무료 이용'}
-                    </span>
-                  </div>
-                  <h3>${esc(site.title)}</h3>
-                  <div class="st-card-meta">
-                    <span>${limitMin > 0 ? `⏱ 최대 ${limitMin}분 이용` : '⏱ 시간 제한 없음'}</span>
-                    ${site.openMode === 'popup' ? `<span>🪟 제어 팝업 창</span>` : (site.strictSinglePage ? `<span>🔒 이탈 시 종료</span>` : '')}
-                  </div>
-                  <button type="button" class="st-btn ${canEnter ? 'is-primary' : 'is-outline'}" data-enter-cyber="${site.id}" ${canEnter ? '' : 'disabled'} style="width:100%;">
-                    ${canEnter ? '🚀 터치하여 입장하기' : '🪙 코인이 부족합니다'}
-                  </button>
-                </article>
-              `;
-            }).join('')}
-          </div>
-        `
-      ) : activeView === 'quests' ? (
-        m.myQuests.length === 0 ? `
-          <div class="st-work-card" style="text-align:center;color:#7d7465;padding:42px 20px;align-items:center;">
-            <img src="assets/visuals/student-mascot-empty.svg" alt="" width="96" height="76" style="margin-bottom:6px;">
-            <strong>현재 진행 중인 내 퀘스트가 없습니다.</strong>
-          </div>
-        ` : `
-          <div class="st-card-grid">
-            ${m.myQuests.map((sc) => {
-              const isCount = sc.mode === 'count';
-              const targetCnt = Math.max(1, Number(sc.targetCount) || 1);
-              const raw = sc.entries?.[me.id];
-              const cnt = Number(raw || 0);
-              const done = isCount ? cnt >= targetCnt : Boolean(raw);
-              const pct = isCount ? Math.min(100, Math.round((cnt / targetCnt) * 100)) : (done ? 100 : 0);
-              return `
-                <article class="st-card" style="border-color:${done ? '#78c832' : '#dedad0'};background:${done ? '#edf9e2' : '#fff'};cursor:default;">
-                  <div class="st-card-meta">
-                    <span style="display:inline-flex;align-items:center;gap:5px;"><img src="assets/visuals/icon-quest.svg" alt="" width="18" height="18">${isCount ? `목표 ${targetCnt}회 퀘스트` : '셀프 체크 퀘스트'}</span>
-                    <span class="st-badge ${done ? 'is-graded' : 'is-todo'}">${done ? '✓ 완료!' : isCount ? `${cnt} / ${targetCnt}회` : '미완료'}</span>
-                  </div>
-                  <h3>${esc(sc.title)}</h3>
-                  ${isCount ? `
-                    <div style="height:10px;border-radius:999px;background:#e6dfd0;overflow:hidden;">
-                      <div style="width:${pct}%;height:100%;background:${done ? '#599c18' : '#ffd633'};transition:width 0.2s;"></div>
+          <section class="st-panel">
+            <div class="st-panel-head">
+              <div class="st-panel-title">
+                <h2>🥚 우리 반 목표 & 🏆 모둠 점수</h2>
+              </div>
+            </div>
+            <div class="st-panel-body">
+              <div class="st-growth-grid">
+                <div>
+                  <h3 style="margin:0 0 10px;font-size:15px;">🎯 황금알 보상 목표</h3>
+                  ${m.goals.length === 0 ? `<p style="color:#857c6d;font-size:13.5px;">등록된 학급 목표가 없습니다.</p>` : `
+                    <div style="display:flex;flex-direction:column;gap:8px;">
+                      ${m.goals.map((g) => {
+                        const achieved = m.eggs >= (Number(g.targetEggs) || 0);
+                        return `
+                          <div class="st-goal-item ${achieved ? 'is-achieved' : ''}">
+                            <strong>${achieved ? '🎉' : '🎯'} ${g.targetEggs}알 · ${esc(g.reward)}</strong>
+                            <span class="st-badge ${achieved ? 'is-graded' : 'is-todo'}">${achieved ? '달성!' : `${Math.max(0, Number(g.targetEggs) - m.eggs)}알 남음`}</span>
+                          </div>
+                        `;
+                      }).join('')}
                     </div>
-                    <div style="display:flex;gap:8px;">
-                      <button type="button" class="st-btn is-outline" data-q-dec="${sc.id}" ${cnt <= 0 ? 'disabled' : ''}>-1</button>
-                      <button type="button" class="st-btn is-primary" style="flex:1;" data-q-inc="${sc.id}">
-                        ${done ? `🎉 목표 달성 (${cnt}/${targetCnt}회)` : `+1 체크하기 (${cnt}/${targetCnt}회)`}
-                      </button>
-                    </div>
-                  ` : `
-                    <button type="button" class="st-btn ${done ? 'is-outline' : 'is-primary'}" style="width:100%;" data-q-toggle="${sc.id}">
-                      ${done ? '✓ 완료됨 (누르면 취소)' : '☑️ 완료 체크하기'}
-                    </button>
                   `}
-                </article>
-              `;
-            }).join('')}
-          </div>
-        `
-      ) : list.length === 0 ? `
-        <div class="st-work-card" style="text-align:center;color:#7d7465;padding:42px 20px;align-items:center;">
-          <img src="assets/visuals/student-mascot-empty.svg" alt="" width="96" height="76" style="margin-bottom:6px;">
-          <strong>${activeView === 'todo' ? '밀린 과제가 없습니다! 아주 훌륭해요!' : activeView === 'done' ? '아직 제출한 과제가 없습니다.' : '공유된 친구 작품 과제가 없습니다.'}</strong>
-        </div>
-      ` : `
-        <div class="st-card-grid">
-          ${list.map((a) => {
-            const sub = allSubmissions[a.id]?.[me.id];
-            const bCls = !sub ? 'is-todo' : sub.status === 'redo' ? 'is-redo' : sub.status === 'graded' ? 'is-graded' : 'is-sub';
-            const bTxt = !sub ? '미제출' : sub.status === 'redo' ? '다시제출 요청' : sub.status === 'graded' ? '채점완료' : '제출완료';
-            const kindTxt = a.kind === 'worksheet' ? '📝 워크시트' : a.kind === 'quiz' ? (a.liveQuiz?.active ? '🔴 실시간 퀴즈' : '⚡ 퀴즈') : '📎 일반과제';
-            return `
-              <article class="st-card" role="button" tabindex="0" data-open-work="${a.id}">
-                <div class="st-card-meta">
-                  <span>${kindTxt}${a.subject ? ` · ${esc(a.subject)}` : ''}</span>
-                  <span class="st-badge ${bCls}">${bTxt}</span>
                 </div>
-                <h3>${esc(a.title)}</h3>
-                <p>${esc(a.description || '카드를 터치해 내용을 확인하세요.')}</p>
-                <div class="st-card-meta">
-                  <span>${a.dueDate ? `마감: ${esc(a.dueDate)}` : '마감 없음'}</span>
-                  ${sub?.feedback ? `<span style="color:#198bd2;">💬 피드백 도착</span>` : `<span style="color:#7c7262;">열기 ›</span>`}
+                <div>
+                  <h3 style="margin:0 0 10px;font-size:15px;">🏆 우리 반 모둠 점수</h3>
+                  ${m.groupSummaries.length === 0 ? `<p style="color:#857c6d;font-size:13.5px;">구성된 모둠이 없습니다.</p>` : `
+                    <div class="st-group-rank-list">
+                      ${m.groupSummaries.map((gs) => {
+                        const isMine = gs.group.id === me.groupId;
+                        return `
+                          <div class="st-group-score-card ${isMine ? 'is-mine' : ''}">
+                            <div style="display:flex;align-items:center;justify-content:space-between;">
+                              <strong>${esc(gs.group.name)}</strong>
+                              ${isMine ? `<span class="st-badge is-todo">내 모둠</span>` : ''}
+                            </div>
+                            <div class="st-group-score-val">${gs.total}점</div>
+                          </div>
+                        `;
+                      }).join('')}
+                    </div>
+                  `}
                 </div>
-              </article>
-            `;
-          }).join('')}
-        </div>
-      `}
-    </main>
+              </div>
+            </div>
+          </section>
+        `}
+      </main>
+    </div>
   `;
 
-  bindHeaderEvents();
-
-  const dismissBtn = appEl.querySelector('#btn-dismiss-cy-alert');
-  if (dismissBtn) {
-    dismissBtn.onclick = () => {
-      cyberTerminateMsg = '';
-      renderSectionView(me);
-    };
-  }
-
-  appEl.querySelectorAll('[data-st-nav]').forEach((b) => {
-    b.onclick = () => {
-      activeView = b.dataset.stNav;
-      render();
-    };
-  });
-
-  bindQuestActions(me, m.myQuests);
-
-  appEl.querySelectorAll('[data-enter-cyber]').forEach((b) => {
-    b.onclick = () => {
-      const site = m.cyberSites.find((x) => x.id === b.dataset.enterCyber);
-      if (site) startCyberSession(me, site);
-    };
-  });
-
-  appEl.querySelectorAll('[data-open-work]').forEach((card) => {
-    const open = () => openAssignment(me, card.dataset.openWork, activeView);
-    card.onclick = open;
-    card.onkeydown = (ev) => {
-      if (ev.key === 'Enter' || ev.key === ' ') {
-        ev.preventDefault();
-        open();
-      }
-    };
+  bindTopBarEvents();
+  appEl.querySelectorAll('[data-open-done]').forEach((btn) => {
+    btn.onclick = () => openAssignment(me, btn.dataset.openDone, 'done');
   });
 }
 
-/** 사이버지식정보방 입장 및 실행 (앱 내부 풀스크린 뷰어 또는 제어 팝업 창) */
+/** 사이버지식정보방 입장 및 실행 */
 async function startCyberSession(me, site) {
   const cr = classData.cyberRoom || {};
   if (!isStudentCyberAllowed(cr, me)) {
@@ -1161,14 +915,10 @@ async function startCyberSession(me, site) {
       `width=${w},height=${h},left=0,top=0,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes`
     );
     if (!popupWin) {
-      showStToast('팝업이 차단되었습니다! 주소창 우측에서 팝업을 허용한 뒤 다시 눌러주세요.');
+      showStToast('팝업이 차단되었습니다! 팝업을 허용한 뒤 다시 눌러주세요.');
       return;
     }
-    try {
-      popupWin.moveTo(0, 0);
-      popupWin.resizeTo(w, h);
-      popupWin.focus();
-    } catch {}
+    try { popupWin.focus(); } catch {}
   }
 
   cyberTerminateMsg = '';
@@ -1195,11 +945,8 @@ async function startCyberSession(me, site) {
     coinsAfter: coins,
   }).catch(() => {});
 
-  if (openMode === 'popup') {
-    renderCyberPopupController(me);
-  } else {
-    renderCyberViewer(me);
-  }
+  if (openMode === 'popup') renderCyberPopupController(me);
+  else renderCyberViewer(me);
 
   const onTick = async () => {
     if (!activeCyberSession || activeCyberSession.ticking) return;
@@ -1207,7 +954,6 @@ async function startCyberSession(me, site) {
     try {
       if (activeCyberSession.site.openMode === 'popup' && activeCyberSession.popupWin && activeCyberSession.popupWin.closed) {
         await terminateCyberSession('', false);
-        showStToast('팝업 창이 닫혀 사이버지식정보방 이용을 종료했습니다.');
         return;
       }
 
@@ -1217,16 +963,13 @@ async function startCyberSession(me, site) {
 
       const timeEl = document.getElementById('st-cyber-time-live');
       if (timeEl) {
-        if (sInfo.timeLimitSec > 0) {
-          const remain = Math.max(0, sInfo.timeLimitSec - elapsed);
-          timeEl.textContent = `⏱ 남은 시간 ${formatMmSs(remain)}`;
-        } else {
-          timeEl.textContent = `⏱ 이용 중 ${formatMmSs(elapsed)}`;
-        }
+        timeEl.textContent = sInfo.timeLimitSec > 0
+          ? `⏱ 남은 시간 ${formatMmSs(Math.max(0, sInfo.timeLimitSec - elapsed))}`
+          : `⏱ 이용 중 ${formatMmSs(elapsed)}`;
       }
 
       if (sInfo.timeLimitSec > 0 && elapsed >= sInfo.timeLimitSec) {
-        await terminateCyberSession('지정된 이용 시간이 모두 종료되어 접속을 종료합니다.');
+        await terminateCyberSession('지정된 이용 시간이 모두 종료되었습니다.');
         return;
       }
 
@@ -1250,10 +993,6 @@ async function startCyberSession(me, site) {
           await terminateCyberSession('보유 코인이 모두 차감되어 접속을 종료합니다.');
           return;
         }
-        if (nextCoins <= sInfo.coinPerMin) {
-          playSound('tick');
-          showStToast(`⚠️ 남은 코인이 ${nextCoins}코인(약 1분 분량)입니다!`);
-        }
       }
     } finally {
       if (activeCyberSession) activeCyberSession.ticking = false;
@@ -1272,56 +1011,40 @@ async function startCyberSession(me, site) {
   }
 }
 
-/** 제어 팝업 창 이용 중 학생 앱 상태 대시보드 */
 function renderCyberPopupController(me) {
   if (!activeCyberSession) return;
   const { site, coins } = activeCyberSession;
   const m = buildStudentDashboardModel(me);
 
   appEl.innerHTML = `
-    ${renderHeader(me, m, false)}
-    <main class="st-main">
-      <div class="st-work-card" style="text-align:center;align-items:center;padding:42px 24px;gap:16px;">
-        <img src="assets/visuals/icon-cyber.svg" alt="" width="72" height="72">
-        <h2 style="margin:0;font-size:22px;">🪟 ${esc(site.title)} 이용 중</h2>
-        <p style="margin:0;font-size:14.5px;color:#6f675a;line-height:1.6;">
-          별도의 제어 팝업 창에서 사이트가 열려 있습니다.<br>
-          코인이나 이용 시간이 종료되거나 선생님이 접속을 차단하면 팝업 창이 자동으로 닫힙니다.
-        </p>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin:4px 0;">
-          <span class="st-pill is-coin" id="st-cyber-coin-live" style="font-size:15px;padding:7px 14px;">🪙 ${coins}코인</span>
-          <span class="st-cyber-timer-pill" id="st-cyber-time-live" style="font-size:15px;padding:7px 14px;">${site.timeLimitSec > 0 ? `⏱ 남은 시간 ${formatMmSs(site.timeLimitSec)}` : '⏱ 이용 중 00:00'}</span>
-        </div>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:6px;">
-          <button type="button" class="st-btn is-primary" id="btn-focus-cyber-popup">🪟 팝업 창 앞으로 가져오기</button>
-          <button type="button" class="st-btn is-outline" id="btn-exit-cyber">🚪 이용 종료 및 팝업 닫기</button>
-        </div>
-      </div>
-    </main>
+    <div class="st-viewport-shell">
+      ${renderTopBar(me, m, false)}
+      <main class="st-c123-stage is-single">
+        <section class="st-panel" style="align-items:center;justify-content:center;text-align:center;padding:32px;">
+          <img src="assets/visuals/icon-cyber.svg" alt="" width="64" height="64">
+          <h2 style="margin:10px 0 6px;">🪟 ${esc(site.title)} 이용 중</h2>
+          <div style="display:flex;gap:10px;justify-content:center;margin:10px 0;">
+            <span class="st-pill is-coin" id="st-cyber-coin-live">🪙 ${coins}코인</span>
+            <span class="st-cyber-timer-pill" id="st-cyber-time-live">${site.timeLimitSec > 0 ? `⏱ 남은 시간 ${formatMmSs(site.timeLimitSec)}` : '⏱ 이용 중 00:00'}</span>
+          </div>
+          <div style="display:flex;gap:10px;justify-content:center;margin-top:8px;">
+            <button type="button" class="st-btn is-primary" id="btn-focus-cyber-popup">팝업 창 열기</button>
+            <button type="button" class="st-btn is-outline" id="btn-exit-cyber">이용 종료</button>
+          </div>
+        </section>
+      </main>
+    </div>
   `;
 
-  document.getElementById('st-btn-logout').onclick = () => {
-    terminateCyberSession('', true);
-    loggedStudentId = null;
-    activeAssignmentId = null;
-    activeView = 'dashboard';
-    saveSession(null);
-    render();
-  };
+  bindTopBarEvents();
   document.getElementById('btn-focus-cyber-popup').onclick = () => {
-    if (activeCyberSession?.popupWin && !activeCyberSession.popupWin.closed) {
-      activeCyberSession.popupWin.focus();
-    } else {
-      terminateCyberSession('', false);
-    }
+    if (activeCyberSession?.popupWin && !activeCyberSession.popupWin.closed) activeCyberSession.popupWin.focus();
+    else terminateCyberSession('', false);
   };
-  document.getElementById('btn-exit-cyber').onclick = () => {
-    terminateCyberSession('', false);
-  };
+  document.getElementById('btn-exit-cyber').onclick = () => terminateCyberSession('', false);
 }
 
-/** 학생용 앱 내부 사이버지식정보방 풀스크린 뷰어 (URL 주소 완전 비공개) */
-function renderCyberViewer(me) {
+function renderCyberViewer() {
   if (!activeCyberSession) return;
   const { site, coins } = activeCyberSession;
 
@@ -1329,9 +1052,8 @@ function renderCyberViewer(me) {
     <div class="st-cyber-viewer">
       <header class="st-cyber-vbar">
         <div class="st-cyber-vleft">
-          <img src="assets/visuals/icon-cyber.svg" alt="" width="24" height="24">
+          <img src="assets/visuals/icon-cyber.svg" alt="" width="22" height="22">
           <strong>${esc(site.title)}</strong>
-          <span class="st-cyber-vmeta">${site.coinPerMin > 0 ? `분당 ${site.coinPerMin}코인` : '무료'}${site.strictSinglePage ? ' · 🔒 이탈 시 종료' : ''}</span>
         </div>
         <div class="st-cyber-vright">
           <span class="st-pill is-coin" id="st-cyber-coin-live">🪙 ${coins}코인</span>
@@ -1360,10 +1082,7 @@ function renderCyberViewer(me) {
     }
   };
   frame.src = site.url;
-
-  document.getElementById('btn-exit-cyber').onclick = () => {
-    terminateCyberSession('', false);
-  };
+  document.getElementById('btn-exit-cyber').onclick = () => terminateCyberSession('', false);
 }
 
 /** 4. 과제 수행 · 채점 확인 · 친구 작품 열람 화면 */
@@ -1379,101 +1098,97 @@ function renderAssignmentWork(me, asg) {
   const maxScore = grades.reduce((sum, [, g]) => sum + (Number(g.maxScore) || 0), 0);
 
   appEl.innerHTML = `
-    ${renderHeader(me, m, true)}
-    <main class="st-main">
-      <div class="st-work-card">
-        <div class="st-work-head">
-          <button type="button" class="st-btn is-outline is-sm" id="st-btn-back">
-            ← ${assignmentOriginView === 'dashboard' ? '대시보드로' : '목록으로'}
-          </button>
-          <h2>${esc(asg.title)}</h2>
-          <span class="st-badge ${!existingSub ? 'is-todo' : existingSub.status === 'redo' ? 'is-redo' : existingSub.status === 'graded' ? 'is-graded' : 'is-sub'}">
-            ${!existingSub ? '미제출' : existingSub.status === 'redo' ? '다시제출 요청' : existingSub.status === 'graded' ? '채점완료' : '제출완료'}
-          </span>
-        </div>
-
-        ${asg.description ? `<p style="margin:0;font-size:14.5px;line-height:1.55;color:#4f4638;">${esc(asg.description).replace(/\n/g, '<br>')}</p>` : ''}
-
-        ${existingSub && (existingSub.feedback || grades.length > 0) ? `
-          <div class="st-teacher-fb">
-            ${grades.length > 0 ? `<div><strong>채점 점수: ${totalScore} / ${maxScore}점</strong></div>` : ''}
-            ${existingSub.feedback ? `<div>💬 선생님 피드백: ${esc(existingSub.feedback)}</div>` : ''}
-            ${grades.filter(([, g]) => g.feedback).map(([qid, g]) => `
-              <div style="font-size:13px;margin-top:4px;">· 문항(${esc(qid)}): ${esc(g.feedback)} (${g.score}/${g.maxScore}점)</div>
-            `).join('')}
-          </div>
-        ` : ''}
-
-        ${isGalleryView ? renderSharedGalleryHtml(asg) : ''}
-
-        ${!isGalleryView && asg.kind === 'worksheet' ? `
-          <div>
-            <div style="font-size:13px;font-weight:700;color:#6f6658;margin-bottom:8px;">
-              배경지 위에 허용된 도구로 직접 작성하세요. 제출 시 배경지 없이 내 답변만 빠르게 전송됩니다.
+    <div class="st-viewport-shell">
+      ${renderTopBar(me, m, true)}
+      <main class="st-c123-stage is-single">
+        <section class="st-panel">
+          <div class="st-panel-head">
+            <div class="st-panel-title">
+              <button type="button" class="st-btn is-outline is-sm" id="st-btn-back">← 돌아가기</button>
+              <h2>${esc(asg.title)}</h2>
+              <span class="st-badge ${!existingSub ? 'is-todo' : existingSub.status === 'redo' ? 'is-redo' : existingSub.status === 'graded' ? 'is-graded' : 'is-sub'}">
+                ${isGalleryView ? '친구 작품 공유' : !existingSub ? '미제출' : existingSub.status === 'redo' ? '다시제출 요청' : existingSub.status === 'graded' ? '채점완료' : '제출완료'}
+              </span>
             </div>
-            <div id="st-ws-host"></div>
+            ${!isGalleryView && !locked ? `
+              <button type="button" class="st-btn is-primary is-sm" id="st-btn-submit">
+                ${existingSub ? '수정 제출하기' : '제출하기'}
+              </button>
+            ` : ''}
           </div>
-        ` : ''}
 
-        ${!isGalleryView && asg.kind === 'quiz' ? renderQuizWorkHtml(asg, existingSub, locked) : ''}
+          <div class="st-panel-body" style="display:flex;flex-direction:column;gap:14px;">
+            ${asg.description ? `<p style="margin:0;font-size:14px;line-height:1.5;color:#4f4638;">${esc(asg.description).replace(/\n/g, '<br>')}</p>` : ''}
 
-        ${!isGalleryView && asg.kind === 'general' ? `
-          <label class="st-field">
-            <span>과제 작성 내용</span>
-            <textarea id="st-general-text" rows="5" ${locked ? 'readonly' : ''} placeholder="여기에 과제 내용을 작성하세요.">${esc(existingSub?.text || '')}</textarea>
-          </label>
-          <label class="st-field">
-            <span>링크 제출 (선택)</span>
-            <input type="url" id="st-general-link" value="${esc(existingSub?.link || '')}" ${locked ? 'readonly' : ''} placeholder="https://...">
-          </label>
-        ` : ''}
-
-        ${!isGalleryView && canAttachPhoto ? `
-          <div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
-              <strong style="font-size:14px;">📷 사진 · 파일 첨부 (${draftFiles.length}개)</strong>
-              ${!locked ? `
-                <label class="st-btn is-outline is-sm" style="cursor:pointer;">
-                  + 사진/파일 올리기
-                  <input type="file" id="st-file-upload" accept="image/*,.pdf,.doc,.docx,.hwp,.ppt,.pptx" hidden>
-                </label>
-              ` : ''}
-            </div>
-            ${draftFiles.length > 0 ? `
-              <div class="st-files-grid">
-                ${draftFiles.map((f, idx) => `
-                  <div class="st-file-card">
-                    ${f.mimeType?.startsWith('image/') ? `<img src="${esc(f.thumbnailUrl || f.viewUrl)}" alt="${esc(f.name)}">` : `<div style="height:110px;display:grid;place-items:center;font-size:32px;">📄</div>`}
-                    <span title="${esc(f.name)}">${esc(f.name)}</span>
-                    <div class="st-file-links">
-                      <a href="${esc(f.viewUrl)}" target="_blank" rel="noopener noreferrer">열람</a>
-                      <a href="${esc(f.downloadUrl || f.viewUrl)}" download="${esc(f.name)}" target="_blank" rel="noopener noreferrer">다운로드</a>
-                      ${!locked ? `<button type="button" data-rm-file="${idx}" style="margin-left:auto;background:none;color:#c92646;font-weight:800;">삭제</button>` : ''}
-                    </div>
-                  </div>
+            ${existingSub && (existingSub.feedback || grades.length > 0) ? `
+              <div class="st-teacher-fb">
+                ${grades.length > 0 ? `<div><strong>채점 점수: ${totalScore} / ${maxScore}점</strong></div>` : ''}
+                ${existingSub.feedback ? `<div>💬 선생님 피드백: ${esc(existingSub.feedback)}</div>` : ''}
+                ${grades.filter(([, g]) => g.feedback).map(([qid, g]) => `
+                  <div style="font-size:13px;margin-top:4px;">· 문항(${esc(qid)}): ${esc(g.feedback)} (${g.score}/${g.maxScore}점)</div>
                 `).join('')}
               </div>
-            ` : `<p style="margin:0;font-size:13px;color:#8a8072;">첨부된 파일이 없습니다.</p>`}
-          </div>
-        ` : ''}
+            ` : ''}
 
-        ${!isGalleryView && !locked ? `
-          <div style="display:flex;justify-content:flex-end;gap:10px;padding-top:10px;border-top:1px solid #f0ede3;">
-            <button type="button" class="st-btn is-primary" id="st-btn-submit" style="min-width:200px;">
-              ${existingSub ? '수정하여 다시 제출하기' : '과제 제출하기'}
-            </button>
+            ${isGalleryView ? renderSharedGalleryHtml(asg) : ''}
+
+            ${!isGalleryView && asg.kind === 'worksheet' ? `<div id="st-ws-host"></div>` : ''}
+            ${!isGalleryView && asg.kind === 'quiz' ? renderQuizWorkHtml(asg, existingSub, locked) : ''}
+
+            ${!isGalleryView && asg.kind === 'general' ? `
+              <label class="st-field">
+                <span>과제 작성 내용</span>
+                <textarea id="st-general-text" rows="5" ${locked ? 'readonly' : ''} placeholder="여기에 과제 내용을 작성하세요.">${esc(existingSub?.text || '')}</textarea>
+              </label>
+              <label class="st-field">
+                <span>링크 제출 (선택)</span>
+                <input type="url" id="st-general-link" value="${esc(existingSub?.link || '')}" ${locked ? 'readonly' : ''} placeholder="https://...">
+              </label>
+            ` : ''}
+
+            ${!isGalleryView && canAttachPhoto ? `
+              <div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+                  <strong style="font-size:13.5px;">📷 사진 · 파일 첨부 (${draftFiles.length}개)</strong>
+                  ${!locked ? `
+                    <label class="st-btn is-outline is-sm" style="cursor:pointer;">
+                      + 사진/파일 올리기
+                      <input type="file" id="st-file-upload" accept="image/*,.pdf,.doc,.docx,.hwp,.ppt,.pptx" hidden>
+                    </label>
+                  ` : ''}
+                </div>
+                ${draftFiles.length > 0 ? `
+                  <div class="st-files-grid">
+                    ${draftFiles.map((f, idx) => `
+                      <div class="st-file-card">
+                        ${f.mimeType?.startsWith('image/') && (f.thumbnailUrl || !String(f.viewUrl).startsWith('fsasset://'))
+                          ? `<img src="${esc(f.thumbnailUrl || f.viewUrl)}" alt="${esc(f.name)}">`
+                          : `<div style="height:86px;display:grid;place-items:center;font-size:28px;">📄</div>`}
+                        <span title="${esc(f.name)}">${esc(f.name)}</span>
+                        <div class="st-file-links">
+                          <a href="${esc(f.viewUrl)}" data-fs-open="${esc(f.viewUrl)}" target="_blank" rel="noopener noreferrer">열람</a>
+                          <a href="${esc(f.downloadUrl || f.viewUrl)}" data-fs-dl="${esc(f.downloadUrl || f.viewUrl)}" data-fs-name="${esc(f.name)}" download="${esc(f.name)}" target="_blank" rel="noopener noreferrer">다운로드</a>
+                          ${!locked ? `<button type="button" data-rm-file="${idx}" style="margin-left:auto;color:#c92646;font-weight:800;">삭제</button>` : ''}
+                        </div>
+                      </div>
+                    `).join('')}
+                  </div>
+                ` : ''}
+              </div>
+            ` : ''}
           </div>
-        ` : ''}
-      </div>
-    </main>
+        </section>
+      </main>
+    </div>
   `;
 
-  bindHeaderEvents();
+  bindTopBarEvents();
+  bindFirestoreAssetLinks(appEl);
 
   appEl.querySelector('#st-btn-back').onclick = () => {
     activeAssignmentId = null;
     activeWorksheetCtrl = null;
-    activeView = assignmentOriginView || 'dashboard';
+    activeView = assignmentOriginView === 'done' ? 'done' : 'dashboard';
     render();
   };
 
@@ -1501,8 +1216,7 @@ function renderAssignmentWork(me, asg) {
   if (asg.kind === 'quiz' && !locked) {
     appEl.querySelectorAll('[data-q-choice]').forEach((btn) => {
       btn.onclick = () => {
-        const qid = btn.dataset.qid;
-        draftQuizAnswers[qid] = btn.dataset.qChoice;
+        draftQuizAnswers[btn.dataset.qid] = btn.dataset.qChoice;
         renderAssignmentWork(me, asg);
       };
     });
@@ -1518,7 +1232,7 @@ function renderAssignmentWork(me, asg) {
       fileInp.value = '';
       if (!file) return;
       try {
-        showStToast('구글 드라이브에 파일을 올리는 중...');
+        showStToast('서버에 파일을 업로드하는 중...');
         const uploaded = await uploadFileToDrive({
           bridgeUrl: classData.driveBridgeUrl || '',
           folderName: classData.driveFolderName || '클래스레볼루션2',
@@ -1534,6 +1248,7 @@ function renderAssignmentWork(me, asg) {
       }
     };
   }
+
   appEl.querySelectorAll('[data-rm-file]').forEach((b) => {
     b.onclick = () => {
       draftFiles.splice(Number(b.dataset.rmFile), 1);
@@ -1572,7 +1287,7 @@ function renderAssignmentWork(me, asg) {
 
         await persistSubmission(asg.id, me.id, payload);
         playSound('slotDone');
-        showStToast('제출 완료! 대시보드로 이동합니다.');
+        showStToast('제출 완료!');
         if (!(asg.kind === 'quiz' && asg.quizMode === 'live' && asg.liveQuiz?.active)) {
           activeAssignmentId = null;
           activeWorksheetCtrl = null;
@@ -1618,7 +1333,7 @@ function renderQuizWorkHtml(asg, existingSub, locked) {
                 }).join('')}
               </div>
             ` : `
-              <input type="text" data-q-short="${q.id}" value="${esc(curAns)}" ${locked ? 'readonly' : ''} placeholder="정답을 입력하세요" style="min-height:48px;padding:0 14px;border:2px solid #d9d3c3;border-radius:10px;font-size:16px;">
+              <input type="text" data-q-short="${q.id}" value="${esc(curAns)}" ${locked ? 'readonly' : ''} placeholder="정답을 입력하세요" style="min-height:46px;padding:0 14px;border:2px solid #d9d3c3;border-radius:10px;font-size:15px;">
             `}
             ${showExplain ? `
               <div class="st-quiz-explain">
@@ -1644,9 +1359,9 @@ function renderSharedGalleryHtml(asg) {
   }
 
   return `
-    <div class="st-card-grid">
+    <div class="st-todo-compact-grid">
       ${entries.map(({ student, sub }) => `
-        <div class="st-file-card" style="padding:14px;">
+        <div class="st-file-card" style="padding:12px;">
           <strong>${student.number}번 ${esc(student.name)}</strong>
           ${asg.kind === 'worksheet' ? `<canvas data-gal-canvas="${student.id}" style="width:100%;height:auto;border-radius:8px;"></canvas>` : ''}
           ${sub.text ? `<p style="margin:0;font-size:13.5px;">${esc(sub.text)}</p>` : ''}
@@ -1698,7 +1413,6 @@ async function bootstrapStudentApp() {
     }
   }
 
-  // 서버 미연결 시 같은 브라우저 로컬 IndexedDB 폴백
   dataMode = 'local';
   await store.init();
   const syncLocal = () => {
