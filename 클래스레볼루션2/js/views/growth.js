@@ -219,7 +219,7 @@ function syncClimberAndHudInPlace(root, { instantClimber = false } = {}) {
     climber.classList.remove('is-instant');
   }
 
-  // 큰 황금알 숫자(학급점수 화면 + 만능칠판 호버 황금알)도 눈금 이동에 따라 실시간 변화
+  // 큰 황금알 숫자도 눈금 이동에 따라 실시간 변화
   const isLong = String(shownEggs).length >= 4;
   root.querySelectorAll('.big-egg-num').forEach((el) => {
     el.textContent = String(shownEggs);
@@ -488,14 +488,6 @@ function paintGrowthDom(root) {
         </div>
       </div>
 
-      <!-- 만능칠판 나무 호버용 큰 황금알 부여 버튼 -->
-      <div class="wb-tree-hover-dock">
-        <button type="button" class="big-egg-btn wb-tree-hover-egg" id="btn-wb-tree-big-egg" title="클릭하여 황금알 직접 부여/차감">
-          <span class="big-egg-num" ${isLongNum ? 'data-long="true"' : ''}>${shownEggs}</span>
-          <span class="big-egg-plus" aria-hidden="true"></span>
-        </button>
-      </div>
-
       <!-- 2. 고정 UI: 좌측 하늘 위 제목 · 별길 · 캐릭터 · 큰 황금알 · 으쓱/머쓱 점수 -->
       <div class="growth-sky-area">
         <div class="motto-bar">
@@ -716,8 +708,6 @@ function bindGrowthEvents(root, eggs, specialEggs) {
   };
   const bigEggBtn = root.querySelector('#btn-toggle-egg-popup');
   if (bigEggBtn) bigEggBtn.onclick = openEggPopup;
-  const wbBigEggBtn = root.querySelector('#btn-wb-tree-big-egg');
-  if (wbBigEggBtn) wbBigEggBtn.onclick = openEggPopup;
 
   if (eggPopupOpen) {
     const closePopup = () => {
