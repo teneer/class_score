@@ -1,11 +1,12 @@
-const storageKey='whiteboard.score-audio.v1';
+const boardScope=typeof location!=='undefined'?new URL('../',location.href).pathname:'wb7';
+const storageKey='whiteboard.score-audio.v1:'+boardScope;
 const tabKey=storageKey+':tab';
 
 // Browsers release the lock if its tab closes. Only successful playback claims the sound.
 export async function playScoreSoundOnce(eventKey,src,play,preferred=false) {
   if (!eventKey) return play();
   if (!preferred && document.hidden) await new Promise(resolve=>setTimeout(resolve,250));
-  const historyKey='whiteboard.score-sounds:'+src;
+  const historyKey='whiteboard.score-sounds:'+boardScope+':'+src;
   const claim=async()=>{
     let recent=[];
     try {recent=JSON.parse(localStorage.getItem(historyKey)||'[]');} catch {}

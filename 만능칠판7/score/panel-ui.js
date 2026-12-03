@@ -2,12 +2,14 @@ import { fitScoreFont } from './score-display.js';
 import { measureTeamLayout } from './team-layout.js?v=goal-cells-1';
 
 (() => {
-  const scaleKey = 'whiteboard.test.score-scale.v1';
-  const ratioKey = 'whiteboard.test.score-card-ratio.v1';
-  const modeKey = 'whiteboard.test.score-layout-mode.v1';
-  const columnsKey = 'whiteboard.test.score-fixed-columns.v1';
-  const regionShareKey = 'whiteboard.test.score-region-share.v1';
-  const batchHeightKey = 'whiteboard.test.score-batch-height.v1';
+  const boardScope = new URL('../', location.href).pathname;
+  const scopedKey = key => key + ':' + boardScope;
+  const scaleKey = scopedKey('whiteboard.test.score-scale.v1');
+  const ratioKey = scopedKey('whiteboard.test.score-card-ratio.v1');
+  const modeKey = scopedKey('whiteboard.test.score-layout-mode.v1');
+  const columnsKey = scopedKey('whiteboard.test.score-fixed-columns.v1');
+  const regionShareKey = scopedKey('whiteboard.test.score-region-share.v1');
+  const batchHeightKey = scopedKey('whiteboard.test.score-batch-height.v1');
   const root = document.body;
   const displayArea = document.getElementById('display-area');
   const splitter = document.getElementById('score-region-splitter');
@@ -265,8 +267,8 @@ import { measureTeamLayout } from './team-layout.js?v=goal-cells-1';
   const ratioButton = document.getElementById('score-card-ratio');
   let cardRatio = [
     readSetting(ratioKey),
-    readSetting('whiteboard.test.team-card-ratio.v1'),
-    readSetting('whiteboard.test.class-card-ratio.v1'),
+    readSetting(scopedKey('whiteboard.test.team-card-ratio.v1')),
+    readSetting(scopedKey('whiteboard.test.class-card-ratio.v1')),
   ].find(value => value === '16:9' || value === '4:3') ?? '4:3';
   function applyRatio() {
     ratioButton.textContent = cardRatio;

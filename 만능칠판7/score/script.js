@@ -3,7 +3,7 @@ import {createPursuitMonitor,schoolDay,pursuitScore} from './class-activities.js
 import {fieldConflictOptions,scoreDeltaBasis,scorePatch} from '../js/score-conflicts.js';
 import {freshGoals,readGoals,changeGoals,reconcileGoals,completeReachedAutomaticGoals,nextClassGoal,nextTeamGoal} from './goal-model.js?v=goal-table-1';
 import {wireGoals} from './goals-ui.js?v=goal-index-tabs-1';
-import {wireScoreAudio} from './score-audio.js?v=class-tools-1';
+import {wireScoreAudio} from './score-audio.js?v=wb7-isolated-1';
 import {mountPursuitAlert} from './pursuit-alert.js?v=pursuit-alert-1';
 import {conversionFrame,conversionStarFlight,conversionStarPosition,mergeTeamEffects,scoreRemainder} from './score-display.js?v=star-flight-2';
 
@@ -70,7 +70,8 @@ const selectAllButton = document.getElementById('select-all-teams');
 const undoButton = document.getElementById('undo-score');
 const applyBatchButton = document.getElementById('apply-batch');
 
-const STORAGE_KEY = 'classThermometerStateV2';
+const BOARD_SCOPE = new URL('../', location.href).pathname;
+const STORAGE_KEY = 'classThermometerStateV2:' + BOARD_SCOPE;
 const tabId = typeof crypto !== 'undefined' && crypto.randomUUID
   ? crypto.randomUUID() : String(Date.now()) + '-' + Math.random();
 let serial = 0;
@@ -308,10 +309,10 @@ function loadFromStorage() {
     }
     return;
   }
-  // 과거 버전의 네 개 저장 키를 처음 열 때 가져옵니다.
+  // 과거 버전의 네 개 저장 키를 처음 열 때 가져옵니다. (경로 단위로 분리하여 타 칠판 데이터와 섞이지 않음)
   try {
-    count = parseInt(localStorage.getItem('mainScore'), 10) || 0;
-    teams = JSON.parse(localStorage.getItem('teams')) || [];
+    count = parseInt(localStorage.getItem('mainScore:' + BOARD_SCOPE), 10) || 0;
+    teams = JSON.parse(localStorage.getItem('teams:' + BOARD_SCOPE)) || [];
     teams = normalizeTeams(teams);
   } catch (error) {
     console.error('기존 저장 데이터 읽기 실패:', error);
@@ -319,8 +320,8 @@ function loadFromStorage() {
   }
   goalSystem = freshGoals();
   try {
-    localStorage.removeItem('classGoals');
-    localStorage.removeItem('teamGoals');
+    localStorage.removeItem('classGoals:' + BOARD_SCOPE);
+    localStorage.removeItem('teamGoals:' + BOARD_SCOPE);
   } catch {}
 }
 function normalizeTeams(value) {

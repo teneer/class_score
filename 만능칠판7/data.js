@@ -203,7 +203,7 @@ export class BoardStore {
 // Read the existing v3 DB without upgrading, deleting, or modifying any legacy record.
 export async function readLegacy() {
   const db = await new Promise((resolve,reject)=>{
-    const r=indexedDB.open('WhiteboardAppDB'); let absent=false;
+    const r=indexedDB.open('WhiteboardAppDB:'+SCOPE); let absent=false;
     r.onupgradeneeded=()=>{ absent=true; r.transaction.abort(); };
     r.onerror=()=>absent ? resolve(null) : reject(r.error);
     r.onsuccess=()=>resolve(r.result);

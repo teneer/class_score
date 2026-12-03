@@ -4,7 +4,8 @@ export function wireScoreSync(frame, cloud, store, notify) {
   let ready = false;
   let previous, wasOnline=false, catchingUp=true;
   let scoreChannel;
-  try {scoreChannel = new BroadcastChannel('whiteboard.test.score-preview.v1');} catch {}
+  const boardScope = typeof location !== 'undefined' ? new URL('.', location.href).pathname : 'wb7';
+  try {scoreChannel = new BroadcastChannel('whiteboard.test.score-preview.v1:' + boardScope);} catch {}
   if (scoreChannel) scoreChannel.onmessage = ({data}) => {
     if (ready && cloud.options && !cloud.detaching && data?.boardId === cloud.options.boardId) {
       api()?.preview?.(data);

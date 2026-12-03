@@ -1,4 +1,4 @@
-// 앱 엔트리포인트 — 초기화, 모드 전환, 설정/백업/복원, 파이어스토어 실시간 동기화, 외부 만능칠판(만능칠판-test) 연결
+// 앱 엔트리포인트 — 초기화, 모드 전환, 설정/백업/복원, 파이어스토어 실시간 동기화, 외부 만능칠판(만능칠판7) 연결
 
 import { store } from './store.js';
 import { setSoundEnabled, playSound } from './audio.js';
@@ -180,7 +180,7 @@ async function bootstrap() {
     };
   });
 
-  // 외부 만능칠판(class_score/만능칠판-test) 바로 열기 버튼
+  // 외부 만능칠판(class_score/만능칠판7) 바로 열기 버튼
   const extWbBtn = document.getElementById('btn-open-ext-whiteboard');
   if (extWbBtn) {
     extWbBtn.onclick = () => openExternalWhiteboard();

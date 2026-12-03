@@ -8,7 +8,7 @@ import {activeView,wireViewTabs} from './js/view-tabs.js?v=answer-cover-1';
 import {setBoardIcon} from './js/board-icons.js?v=answer-cover-1';
 import {fixedObjectLabel,installTextBoxBorder,normalizeTextBoxStyle} from './js/text-box.js';
 import {VERSION,DEFAULT_BG,uid,clone,emptyContent,SERIAL_PROPS,MAX_BACKUP_BYTES} from './js/constants.js?v=import-sets-1';
-import {BoardStore,TabSync,SESSION_KEY,readLegacy} from './data.js?v=goal-table-1';
+import {BoardStore,TabSync,SESSION_KEY,readLegacy} from './data.js?v=wb7-isolated-1';
 import {PageHistory} from './history.js';
 import {SystemClipboard} from './clipboard.js?v=import-sets-1';
 import {CanvasTools} from './js/canvas-tools.js?v=cover-continuous-1';
@@ -16,7 +16,7 @@ import {QUICK_DEFAULTS,SIZE_DEFAULTS,TEXT_TYPES,targets,applyAppearance,orderedT
 import {loadCanvas,makeThumbnail} from './js/previews.js';
 import {assetReferences, prepareFiles, BoardFiles, readDataURL} from './js/files.js';
 import {CloudBoard} from './js/cloud.js?v=goal-table-1';
-import {wireScoreSync} from './js/score-sync.js?v=pursuit-manager-1';
+import {wireScoreSync} from './js/score-sync.js?v=wb7-isolated-1';
 import {boardPages, pagePatch, pageTitle, validViewState} from './js/cloud-model.js?v=goal-table-1';
 import {wireCloudUI} from './js/cloud-ui.js?v=toolbar-status-1';
 import {validateContent} from './js/validation.js?v=import-sets-1';
@@ -28,8 +28,10 @@ let c,store,tools,sync,clipboard,current=null,pages=[],busy=true,dirty=false,sav
 let autosaveTimer,toastTimer,importAbort,syncing=false,session={views:{}},modalFocus=null,confirmResolver=null,passwordResolver=null;
 const history=new PageHistory(),knownVersions=new Map();
 const MAX_PAGES=20;
-function readPreference(key) {try{return JSON.parse(localStorage.getItem(key));}catch{return null;}}
-function writePreference(key,value) {try{localStorage.setItem(key,JSON.stringify(value));}catch{}}
+const BOARD_SCOPE=new URL('.',location.href).pathname;
+function scopedPrefKey(key) {return key+':'+BOARD_SCOPE;}
+function readPreference(key) {try{return JSON.parse(localStorage.getItem(scopedPrefKey(key)));}catch{return null;}}
+function writePreference(key,value) {try{localStorage.setItem(scopedPrefKey(key),JSON.stringify(value));}catch{}}
 const isColor=value=>typeof value==='string' && /^#[0-9a-f]{6}$/i.test(value);
 const priorColor=parseQuickColors(JSON.stringify(readPreference('wb42.quickColors'))).find(color=>!QUICK_DEFAULTS.includes(color));
 const shared={color:'#000000',level:3,favoriteColor:readPreference('wb42.favoriteColor')??priorColor,
@@ -1665,7 +1667,7 @@ function wireUI() {
 }
 
 /* 통합 패널: 기존 Fabric 캔버스의 객체 좌표/줌을 바꾸지 않고 뷰포트만 재계산 */
-const PANEL_STORAGE_KEY='whiteboard.test.scorepanel.v1';
+const PANEL_STORAGE_KEY='whiteboard.test.scorepanel.v1:'+BOARD_SCOPE;
 const MIN_BOARD_SHARE=20,MAX_BOARD_SHARE=90;
 let scoreOpen=false,scoreShare=70,scoreDragging=false;
 let receiveScoreView=()=>{};
