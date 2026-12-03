@@ -72,8 +72,12 @@ const applyBatchButton = document.getElementById('apply-batch');
 
 const BOARD_SCOPE = new URL('../', location.href).pathname;
 const STORAGE_KEY = 'classThermometerStateV2:' + BOARD_SCOPE;
+const CR2_SYNC_KEY = 'cr2_wb7_score_sync_v1';
+const CR2_SYNC_CHANNEL = 'cr2-wb7-score-sync-v1';
 const tabId = typeof crypto !== 'undefined' && crypto.randomUUID
   ? crypto.randomUUID() : String(Date.now()) + '-' + Math.random();
+let cr2Channel = null, cr2Seq = 0, lastCr2Rev = '', lastCr2Sig = '', isApplyingCr2 = false;
+try { cr2Channel = new BroadcastChannel(CR2_SYNC_CHANNEL); } catch {}
 let serial = 0;
 let lastAppliedVersion = null;
 let initialized = false;
@@ -192,7 +196,7 @@ function applySharedScore(model,live) {
     && (model.effect.kind !== 'team' || model.effect.oldTotal === totalTeamScore()) ? model.effect : null;
   applyStateFields(structuredClone(model.state));
   renderCurrentState(effect,announce,keepPreview);
-
+  publishToCr2();
 }
 
 window.whiteboardScore = {
@@ -288,6 +292,176 @@ conflictsButton.onclick=()=>{
   if (!conflictsDialog.open) conflictsDialog.showModal();
 };
 
+function buildCr2Sig(c, teamList) {
+  return JSON.stringify({
+    count: Math.trunc(Number(c) || 0),
+    teams: (teamList || []).map(t => ({
+      id: String(t?.id || ''),
+      name: String(t?.name || ''),
+      score: Math.trunc(Number(t?.score) || 0)
+    }))
+  });
+}
+
+function readCr2SyncPacket() {
+  try {
+    const raw = localStorage.getItem(CR2_SYNC_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function publishToCr2() {
+  if (isApplyingCr2) return;
+  const sig = buildCr2Sig(count, teams);
+  if (sig === lastCr2Sig) return;
+  lastCr2Sig = sig;
+  const rev = 'wb7-' + tabId + '-' + (++cr2Seq);
+  lastCr2Rev = rev;
+  const packet = {
+    rev,
+    source: 'wb7',
+    updatedAt: Date.now(),
+    count,
+    teams: teams.map(t => ({ id: t.id, name: t.name, score: t.score }))
+  };
+  try { localStorage.setItem(CR2_SYNC_KEY, JSON.stringify(packet)); } catch {}
+  try { cr2Channel?.postMessage(packet); } catch {}
+}
+
+function applyCr2Packet(packet) {
+  if (!packet || typeof packet !== 'object' || !Array.isArray(packet.teams)) return;
+  if (packet.rev && packet.rev === lastCr2Rev) return;
+
+  const nextCount = Math.max(minScore, Math.min(maxScore, Math.trunc(Number(packet.count) || 0)));
+  const nextTeams = packet.teams.slice(0, 24).map((t, idx) => ({
+    id: String(t?.id || ('grp-' + (idx + 1))),
+    name: String(t?.name || ('모둠 ' + (idx + 1))).trim() || ('모둠 ' + (idx + 1)),
+    score: Math.max(minScore, Math.min(maxScore, Math.trunc(Number(t?.score) || 0)))
+  }));
+
+  const incomingSig = buildCr2Sig(nextCount, nextTeams);
+  lastCr2Rev = packet.rev || '';
+  if (incomingSig === buildCr2Sig(count, teams)) {
+    lastCr2Sig = incomingSig;
+    return;
+  }
+
+  isApplyingCr2 = true;
+  try {
+    lastCr2Sig = incomingSig;
+    if (!initialized) {
+      count = nextCount;
+      teams = nextTeams;
+      const initVer = tabId + ':' + (++serial);
+      lastAppliedVersion = initVer;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...snapshot(initVer), effect: null }));
+      } catch {}
+      return;
+    }
+
+    if (sharedMode) {
+      if (sharedScore?.state && packet.source === 'cr2') {
+        const patch = scorePatch(sharedScore.state, {
+          count: nextCount,
+          teams: nextTeams,
+          scoreLink: { enabled: linkEnabled, points: linkPoints }
+        });
+        if (patch.numbers.length || patch.renamed.length || patch.added.length || patch.removed.length) {
+          const dispatchPatch = () => sendScore({ kind: 'score-patch', patch });
+          if (navigator.locks) {
+            navigator.locks.request('cr2-wb7-shared-patch:' + BOARD_SCOPE, { ifAvailable: true }, lock => {
+              if (lock) return dispatchPatch();
+            }).catch(() => {});
+          } else {
+            dispatchPatch();
+          }
+        }
+      }
+      return;
+    }
+
+    if (teams.length !== nextTeams.length || teams.some((t, i) => t.id !== nextTeams[i].id || t.name !== nextTeams[i].name)) {
+      selectedTeams.clear();
+    }
+    lastScoreChange = null;
+    resetConversion();
+    count = nextCount;
+    teams = nextTeams;
+    const version = tabId + ':' + (++serial);
+    reconcileGoals({ count, teams, goalSystem }, localBaseline || { count, teams }, { key: version, authoredAt: Date.now() });
+    localBaseline = { count, teams: structuredClone(teams) };
+    lastAppliedVersion = version;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...snapshot(version), effect: null }));
+    } catch {}
+    renderCurrentState(null, false);
+    updatePursuitAlert({ count, teams, goalSystem }, version);
+  } finally {
+    isApplyingCr2 = false;
+  }
+}
+
+function seedFromCr2IndexedDbIfNeeded() {
+  if (readCr2SyncPacket()) return;
+  if (typeof indexedDB === 'undefined') return;
+  let aborted = false;
+  try {
+    const req = indexedDB.open('Class123RestoredDB');
+    req.onupgradeneeded = () => {
+      aborted = true;
+      req.transaction?.abort();
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      if (aborted || !db.objectStoreNames.contains('appState')) {
+        db.close();
+        return;
+      }
+      try {
+        const tx = db.transaction('appState', 'readonly');
+        const getReq = tx.objectStore('appState').get('main');
+        getReq.onsuccess = () => {
+          const cr2 = getReq.result;
+          db.close();
+          if (!cr2 || readCr2SyncPacket()) return;
+          const groups = [...(cr2.groups || [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+          const activeStudents = (cr2.students || []).filter(s => !s.trashed);
+          const baseMode = cr2.wbScoreboard?.baseGroupMode === 'avg' ? 'avg' : 'sum';
+          const specialMap = cr2.wbScoreboard?.specialGroupScores || {};
+          const seededTeams = groups.map(g => {
+            const members = activeStudents.filter(s => s.groupId === g.id);
+            const sum = members.reduce((acc, m) => acc + (Math.trunc(Number(m.score)) || 0), 0);
+            const base = baseMode === 'avg' ? (members.length ? Math.floor(sum / members.length) : 0) : sum;
+            const sp = Math.trunc(Number(specialMap[g.id] || 0));
+            return { id: String(g.id), name: String(g.name || '모둠'), score: base + sp };
+          });
+          const seededPacket = {
+            rev: 'cr2-idb-seed-' + Date.now(),
+            source: 'cr2',
+            updatedAt: Date.now(),
+            count: Math.trunc(Number(cr2.growth?.eggs) || 0),
+            teams: seededTeams
+          };
+          try { localStorage.setItem(CR2_SYNC_KEY, JSON.stringify(seededPacket)); } catch {}
+          applyCr2Packet(seededPacket);
+        };
+        getReq.onerror = () => db.close();
+      } catch {
+        db.close();
+      }
+    };
+  } catch {}
+}
+
+if (cr2Channel) {
+  cr2Channel.onmessage = ({ data }) => {
+    if (data?.source === 'cr2') applyCr2Packet(data);
+  };
+}
+
 function readStoredState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -307,6 +481,9 @@ function loadFromStorage() {
         localStorage.setItem(STORAGE_KEY,JSON.stringify({...snapshot(state.version),effect:null}));
       } catch (error) {console.error('목표 설정 초기화 실패:',error);}
     }
+    const cr2Packet = readCr2SyncPacket();
+    if (cr2Packet) applyCr2Packet(cr2Packet);
+    else lastCr2Sig = buildCr2Sig(count, teams);
     return;
   }
   // 과거 버전의 네 개 저장 키를 처음 열 때 가져옵니다. (경로 단위로 분리하여 타 칠판 데이터와 섞이지 않음)
@@ -323,6 +500,9 @@ function loadFromStorage() {
     localStorage.removeItem('classGoals:' + BOARD_SCOPE);
     localStorage.removeItem('teamGoals:' + BOARD_SCOPE);
   } catch {}
+  const cr2Packet = readCr2SyncPacket();
+  if (cr2Packet) applyCr2Packet(cr2Packet);
+  else lastCr2Sig = buildCr2Sig(count, teams);
 }
 function normalizeTeams(value) {
   return (Array.isArray(value)?value:[]).map((team,index)=>({...team,id:team.id||'legacy-team:'+index}));
@@ -562,6 +742,7 @@ function saveToStorage(effect = null, base = sharedScore?.state,key) {
   }
   lastAppliedVersion = version;
   updatePursuitAlert(state,version);
+  publishToCr2();
   return true;
 }
 function syncFromStorage(state = readStoredState()) {
@@ -578,6 +759,13 @@ function syncFromStorage(state = readStoredState()) {
   speakEffect(state.effect,state.version);
 }
 window.addEventListener('storage', event => {
+  if (event.key === CR2_SYNC_KEY && event.newValue && initialized) {
+    try {
+      const packet = JSON.parse(event.newValue);
+      if (packet?.source === 'cr2') applyCr2Packet(packet);
+    } catch {}
+    return;
+  }
   if (event.key !== STORAGE_KEY || !event.newValue || !initialized) return;
   try {
     const next=JSON.parse(event.newValue);
@@ -1276,6 +1464,7 @@ window.addEventListener('load', () => {
   renderCurrentState();
   initialized = true;
   syncFromStorage();
+  seedFromCr2IndexedDbIfNeeded();
   if (window.parent !== window) window.frameElement?.dispatchEvent(new Event('score-sync-ready'));
 });
 

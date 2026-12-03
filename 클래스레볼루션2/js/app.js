@@ -11,7 +11,7 @@ import { renderBulkScoreView, setBulkScoreTab } from './views/bulk-score.js';
 import { renderAssignmentsView, initTeacherCloudAutoConnect, openCloudDriveSettingsModal } from './views/assignments.js';
 import { renderCyberView } from './views/cyber.js';
 import { isCloudConnected, syncTeacherStateToCloud } from './cloud-sync.js';
-import { openExternalWhiteboard } from './whiteboard-bridge.js';
+import { openExternalWhiteboard, initWhiteboardScoreBridge } from './whiteboard-bridge.js';
 
 const LAST_MODE_STORAGE_KEY = 'class123_last_mode';
 
@@ -159,6 +159,9 @@ async function bootstrap() {
       }, 450);
     }
   });
+
+  // 만능칠판7 내장 학급온도계 ↔ 클래스레볼루션2 황금알·모둠점수 양방향 실시간 연동 초기화
+  await initWhiteboardScoreBridge();
 
   // 저장된 파이어스토어 서버 연결이 있으면 백그라운드 자동 복원
   initTeacherCloudAutoConnect();

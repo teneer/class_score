@@ -289,12 +289,20 @@ function renderScoreHtml(student, scoreMode) {
   return `<span class="score-val is-net ${student.score < 0 ? 'is-neg' : ''}">${student.score}</span>`;
 }
 
-/** 모둠 합계 텍스트 (선택된 점수 표시 방식 연동) */
-function renderGroupTotalHtml(members, scoreMode) {
+/** 모둠 합계 텍스트 (선택된 점수 표시 방식 + 모둠 보너스 점수 + 합산/평균 기준 연동) */
+function renderGroupTotalHtml(members, scoreMode, wbScoreboard, groupId) {
   const mode = scoreMode || 'net';
-  const sumPos = members.reduce((a, m) => a + m.positive, 0);
-  const sumNeg = members.reduce((a, m) => a + m.negative, 0);
-  const sumNet = members.reduce((a, m) => a + m.score, 0);
+  const baseMode = wbScoreboard?.baseGroupMode === 'avg' ? 'avg' : 'sum';
+  const special = groupId ? Math.trunc(Number(wbScoreboard?.specialGroupScores?.[groupId] || 0)) : 0;
+  const rawPos = members.reduce((a, m) => a + m.positive, 0);
+  const rawNeg = members.reduce((a, m) => a + m.negative, 0);
+  const rawNet = members.reduce((a, m) => a + m.score, 0);
+  const basePos = baseMode === 'avg' ? (members.length > 0 ? Math.floor(rawPos / members.length) : 0) : rawPos;
+  const baseNeg = baseMode === 'avg' ? (members.length > 0 ? Math.floor(rawNeg / members.length) : 0) : rawNeg;
+  const baseNet = baseMode === 'avg' ? (members.length > 0 ? Math.floor(rawNet / members.length) : 0) : rawNet;
+  const sumPos = basePos + (special > 0 ? special : 0);
+  const sumNeg = baseNeg + (special < 0 ? Math.abs(special) : 0);
+  const sumNet = baseNet + special;
   if (mode === 'pos') return `<span style="color:#a9f57e;">${sumPos}</span>`;
   if (mode === 'neg') return `<span style="color:#ff9aa8;">${sumNeg}</span>`;
   if (mode === 'both') return `<span style="color:#a9f57e;">+${sumPos}</span> <span style="color:#ff9aa8;">-${sumNeg}</span>`;
@@ -1317,7 +1325,7 @@ function renderSeatingBody(state, activeStudents, scoreMode, root, topFloatingHt
                         <div class="group-footer-right">
                           <button type="button" class="group-label-flip-hover" data-flip-label="${g.id}" title="${isTopLabel ? '라벨 아래로 이동' : '라벨 위로 이동'}">${isTopLabel ? '▼' : '▲'}</button>
                           <span class="group-total">
-                            ${renderGroupTotalHtml(members, scoreMode)}
+                            ${renderGroupTotalHtml(members, scoreMode, state.wbScoreboard, g.id)}
                             <i class="sp-icon sp-sprout-mini" aria-hidden="true"></i>
                           </span>
                         </div>

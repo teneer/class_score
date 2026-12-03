@@ -319,6 +319,9 @@ export async function resetScores({ scope = 'all-students', studentIds = [] }) {
       state.growth.totalNegative = 0;
       state.growth.pendingTrail = [];
       state.growth.eggStacks = [];
+      if (state.wbScoreboard) {
+        state.wbScoreboard.specialGroupScores = {};
+      }
     } else {
       state.growth.totalPositive = state.students.reduce((acc, s) => acc + (s.trashed ? 0 : s.positive), 0);
       state.growth.totalNegative = state.students.reduce((acc, s) => acc + (s.trashed ? 0 : s.negative), 0);
