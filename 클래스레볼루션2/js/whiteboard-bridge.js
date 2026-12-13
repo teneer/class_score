@@ -9,18 +9,21 @@ const WB_BRIDGE_CHANNEL = 'cr2-wb-bridge-v1';
 
 export const CR2_WB7_SCORE_SYNC_KEY = 'cr2_wb7_score_sync_v1';
 export const CR2_WB7_SCORE_SYNC_CHANNEL = 'cr2-wb7-score-sync-v1';
+const CR2_WB7_FX_KEY = 'cr2_wb7_fx_v1';
+const CR2_WB7_FX_CHANNEL = 'cr2-wb7-fx-v1';
 
 const BRIDGE_SENDER_ID = `cr2-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
 let wbWindowRef = null;
 let scoreSyncChannel = null;
+let fxSyncChannel = null;
 let bridgeSeq = 0;
 let applyingFromWb7 = false;
 let lastKnownSig = '';
 let lastHandledRev = '';
 let bridgeInitialized = false;
 
-/** 점수·모둠 동기화 비교용 정규 시그니처 */
+/** 점수·모둠 동기화 비교용 정규 시그니처 (소속 학생 아바타 포함) */
 function buildBridgeSignature(count, teams) {
   return JSON.stringify({
     count: Math.trunc(Number(count) || 0),
@@ -28,6 +31,9 @@ function buildBridgeSignature(count, teams) {
       id: String(t.id || ''),
       name: String(t.name || ''),
       score: Math.trunc(Number(t.score) || 0),
+      members: Array.isArray(t.members)
+        ? t.members.map((m) => `${m.id}:${m.name}:${m.avatarId}`).join(',')
+        : '',
     })),
   });
 }
@@ -43,17 +49,22 @@ function calcGroupBaseScore(state, groupId) {
   return sum;
 }
 
-/** 클래스레볼루션2 현재 황금알(학급점수) + 모둠점수 스냅샷 추출 */
+/** 클래스레볼루션2 현재 황금알(학급점수) + 모둠점수 + 모둠원 캐릭터 스냅샷 추출 */
 export function computeCr2BridgeSnapshot(state) {
   const groups = [...(state?.groups || [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const activeStudents = (state?.students || []).filter((s) => !s.trashed).sort((a, b) => a.number - b.number);
   const specialMap = state?.wbScoreboard?.specialGroupScores || {};
   const teams = groups.map((g) => {
     const baseScore = calcGroupBaseScore(state, g.id);
     const special = Math.trunc(Number(specialMap[g.id] || 0));
+    const members = activeStudents
+      .filter((s) => s.groupId === g.id)
+      .map((s) => ({ id: s.id, name: s.name, avatarId: s.avatarId }));
     return {
       id: String(g.id),
       name: String(g.name || '모둠'),
       score: baseScore + special,
+      members,
     };
   });
   return {
@@ -254,7 +265,28 @@ export async function initWhiteboardScoreBridge() {
         }
       };
     } catch {}
+    try {
+      fxSyncChannel = new BroadcastChannel(CR2_WB7_FX_CHANNEL);
+    } catch {}
   }
+
+  // 클래스레볼루션2에서 점수·황금알·목표 달성 연출 발생 시 열려 있는 만능칠판7로 실시간 전달
+  window.addEventListener('class123:fx-dispatched', (ev) => {
+    const items = ev.detail?.items;
+    if (!Array.isArray(items) || items.length === 0) return;
+    const packet = {
+      id: uid('wbfx'),
+      timestamp: Date.now(),
+      items,
+      mutedOnSameDevice: Boolean(ev.detail?.mutedOnSameDevice),
+    };
+    try {
+      localStorage.setItem(CR2_WB7_FX_KEY, JSON.stringify(packet));
+    } catch {}
+    try {
+      fxSyncChannel?.postMessage(packet);
+    } catch {}
+  });
 
   window.addEventListener('storage', (ev) => {
     if (ev.key === CR2_WB7_SCORE_SYNC_KEY && ev.newValue) {

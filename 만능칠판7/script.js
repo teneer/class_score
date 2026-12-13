@@ -17,6 +17,7 @@ import {loadCanvas,makeThumbnail} from './js/previews.js';
 import {assetReferences, prepareFiles, BoardFiles, readDataURL} from './js/files.js';
 import {CloudBoard} from './js/cloud.js?v=goal-table-1';
 import {wireScoreSync} from './js/score-sync.js?v=wb7-isolated-1';
+import {wireWb7ScoreFeedback} from './js/cr2-fx.js?v=wb7-fx-1';
 import {boardPages, pagePatch, pageTitle, validViewState} from './js/cloud-model.js?v=goal-table-1';
 import {wireCloudUI} from './js/cloud-ui.js?v=wb7-defaultfb-1';
 import {validateContent} from './js/validation.js?v=import-sets-1';
@@ -1845,6 +1846,7 @@ async function boot() {
     status:()=>{cloudUI?.status();scoreSync?.refresh();tabViews?.refresh();},approved:()=>cloudUI?.approved(),waiting:code=>cloudUI?.waiting(code)
   });
   scoreSync=wireScoreSync($('scoreFrame'),cloud,store,notify);
+  wireWb7ScoreFeedback($('scoreFrame'));
   cloudUI=wireCloudUI({cloud,files:boardFiles,openModal,notify,flush,scoreSync,
     finishEdits:async()=>{
       c.getActiveObject()?.exitEditing?.();

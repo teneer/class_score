@@ -1566,29 +1566,186 @@
 }
 .c123-input,
 .c123-select {
-  height: 34px;
-  padding: 0 10px;
+  box-sizing: border-box;
+  height: 36px;
+  margin: 0;
+  padding: 0 11px;
   border: 1.5px solid #d5cfc2;
   border-radius: 7px;
   background: #ffffff;
   color: #3f372b;
+  font-family: inherit;
   font-size: 13px;
+  line-height: 33px;
+  vertical-align: middle;
+}
+.c123-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 28px;
+  font-weight: 700;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.5 4.5L6 8L9.5 4.5' stroke='%236b6152' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
 }
 .c123-input:focus,
 .c123-select:focus,
+.bulk-num-input:focus,
 .c123-textarea:focus {
   outline: none;
   border-color: #e2b91d;
   box-shadow: 0 0 0 3px rgba(255, 224, 71, 0.25);
 }
 .c123-textarea {
+  box-sizing: border-box;
   width: 100%;
   padding: 10px 12px;
   border: 1.5px solid #d5cfc2;
   border-radius: 8px;
   background: #fff;
+  font-family: inherit;
   font-size: 13px;
+  line-height: 1.55;
+  tab-size: 8;
   resize: vertical;
+}
+
+/* 통합 관리 화면 내 모든 버튼·입력창 높이 및 내부 아이콘/텍스트 수직 중앙 정렬 통일 */
+.c123-mgmt-shell .btn-outline,
+.c123-mgmt-shell .btn-yellow,
+.c123-mgmt-shell .btn-danger-outline {
+  box-sizing: border-box;
+  height: 36px;
+  margin: 0;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.c123-mgmt-shell .btn-yellow {
+  border: 1.5px solid #e2b40f;
+  box-shadow: inset 0 -2px 0 rgba(186, 136, 0, 0.28);
+}
+.c123-mgmt-shell .btn-outline.is-sm,
+.c123-mgmt-shell .btn-yellow.is-sm,
+.c123-mgmt-shell .btn-danger-outline.is-sm {
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+
+.c123-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.c123-batch-bar {
+  padding: 9px 16px;
+  background: #fffbeb;
+  border-bottom: 1.5px solid #efd980;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.c123-batch-bar .c123-select {
+  height: 32px;
+  line-height: 29px;
+  font-size: 12.5px;
+}
+.c123-selected-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: #ffe838;
+  color: #483506;
+  font-size: 12.5px;
+  font-weight: 900;
+}
+.c123-v-sep {
+  width: 1px;
+  height: 18px;
+  background: #e2d7b5;
+  flex-shrink: 0;
+}
+.c123-subdrawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.c123-subdrawer-head > span {
+  font-size: 12px;
+  color: #7d7465;
+}
+.c123-subdrawer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* 1열 선택 체크박스 및 테이블 내부 입력 요소 정밀 정렬 */
+.c123-chk {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: #e6b400;
+  cursor: pointer;
+  vertical-align: middle;
+}
+.bulk-table th.col-chk,
+.bulk-table td.col-chk {
+  width: 46px;
+  padding-left: 10px;
+  padding-right: 6px;
+  text-align: center;
+}
+.bulk-table th.is-center,
+.bulk-table td.is-center {
+  text-align: center;
+}
+.bulk-table tr.is-row-selected td {
+  background: #fffdf0;
+}
+.bulk-table tr.is-row-selected:hover td {
+  background: #fff9db;
+}
+.bulk-table .c123-input,
+.bulk-table .c123-select {
+  height: 34px;
+  line-height: 31px;
+}
+.c123-cell-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.c123-score-inline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.c123-score-inline > span {
+  font-size: 11.5px;
+  color: #8c8374;
 }
 .btn-outline.is-active-soft {
   background: #fff6c5;
@@ -1621,13 +1778,15 @@
   font-size: 12.5px;
 }
 .c123-avatar-cell-btn {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
+  margin: 0 auto;
   border-radius: 50%;
   background: #f5f3ea;
   border: 1.5px solid #e2ddd0;
-  display: grid;
+  display: inline-grid;
   place-items: center;
+  vertical-align: middle;
   transition: transform 0.12s, border-color 0.12s;
 }
 .c123-avatar-cell-btn:hover {
@@ -1636,17 +1795,39 @@
   background: #fff9db;
 }
 .c123-avatar-cell-btn img {
-  width: 30px;
-  height: 32px;
+  width: 28px;
+  height: 30px;
   object-fit: contain;
 }
 .c123-inline-chk {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid #e3ded1;
+  background: #faf9f4;
   font-size: 12.5px;
   font-weight: 700;
+  line-height: 1;
   cursor: pointer;
+  vertical-align: middle;
+}
+.c123-inline-chk input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: #e6b400;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.c123-inline-chk.is-absent {
+  background: #fff2f4;
+  border-color: #f2bcc6;
+  color: #c92d49;
 }
 .c123-group-badge {
   display: inline-block;
@@ -1764,9 +1945,10 @@
   font-size: 13px;
 }
 .bulk-table th, .bulk-table td {
-  padding: 9px 12px;
+  padding: 8px 10px;
   border-bottom: 1px solid #f0ede4;
   text-align: left;
+  vertical-align: middle;
   white-space: nowrap;
 }
 .bulk-table th {
@@ -1779,12 +1961,22 @@
 }
 .bulk-table tr:hover td { background: #fbfaf6; }
 .bulk-num-input {
-  width: 78px;
-  padding: 5px 8px;
-  border: 1px solid #d5cfc2;
-  border-radius: 5px;
+  box-sizing: border-box;
+  width: 74px;
+  height: 34px;
+  margin: 0;
+  padding: 0 6px;
+  border: 1.5px solid #d5cfc2;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #3f372b;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 31px;
   text-align: center;
-  font-weight: 700;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
 }
 .history-badge {
   display: inline-block;

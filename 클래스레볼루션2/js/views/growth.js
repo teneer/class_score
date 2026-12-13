@@ -219,13 +219,15 @@ function syncClimberAndHudInPlace(root, { instantClimber = false } = {}) {
     climber.classList.remove('is-instant');
   }
 
-  // 큰 황금알 숫자도 눈금 이동에 따라 실시간 변화
+  // 큰 황금알 숫자 및 사이드 나무 황금알 숫자도 눈금 이동에 따라 실시간 변화
   const isLong = String(shownEggs).length >= 4;
   root.querySelectorAll('.big-egg-num').forEach((el) => {
     el.textContent = String(shownEggs);
     if (isLong) el.dataset.long = 'true';
     else delete el.dataset.long;
   });
+  const sideEggNum = root.querySelector('.side-tree-egg-num');
+  if (sideEggNum) sideEggNum.textContent = String(shownEggs);
 
   // 현재 페이지 슬라이드 내 초록 줄기 및 목표 코인 덮임 상태 갱신
   // (일반 별은 순수 레이어 z-index로 알·바에 자연스럽게 덮이고, 목표 코인만 도착/이탈 시점에 맞춰 숨김·표시)
@@ -414,6 +416,7 @@ async function runStepClimberLoop() {
 }
 
 export function renderGrowthView(root) {
+  const rootChanged = lastGrowthRoot !== root;
   lastGrowthRoot = root;
   const state = store.getState();
   const growth = state.growth;
@@ -446,8 +449,8 @@ export function renderGrowthView(root) {
     return;
   }
 
-  // 이미 눈금 이동 루프가 돌고 있을 때는 페이지 트랙 애니메이션이 끊기지 않도록 목표값만 갱신
-  if (stepLoopRunning && root.querySelector('.growth-world')) {
+  // 이미 동일 루트에서 눈금 이동 루프가 돌고 있을 때는 페이지 트랙 애니메이션이 끊기지 않도록 목표값만 갱신
+  if (stepLoopRunning && !rootChanged && root.querySelector('.growth-world')) {
     return;
   }
 
@@ -539,10 +542,18 @@ function paintGrowthDom(root) {
 
       <!-- 3. 고정 UI: 나무 트랙 위를 오르내리는 작은 새싹 황금알 -->
       <div class="tree-climber-layer">
-        <div class="tree-climber-egg" style="--egg-bottom:${eggBottomPct};">
+        <div class="tree-climber-egg" id="tree-climber-egg" style="--egg-bottom:${eggBottomPct};" ${root.dataset?.treeOnly === 'true' ? 'role="button" tabindex="0" title="클릭하여 황금알 직접 부여/차감"' : ''}>
           <span class="tree-climber-num">${shownEggs}</span>
         </div>
       </div>
+
+      ${root.dataset?.treeOnly === 'true' ? `
+        <button type="button" class="side-tree-egg-btn" id="btn-side-tree-egg" title="클릭하여 황금알 직접 부여/차감">
+          <i class="sp-icon sp-egg-bottom" aria-hidden="true"></i>
+          <span class="side-tree-egg-num">${shownEggs}</span>
+          <span class="side-tree-egg-plus" aria-hidden="true">+</span>
+        </button>
+      ` : ''}
 
       <!-- 4. 고정 UI: 우상단 초록 나뭇잎 목표 배너 (상단 살짝 크롭된 원본 형태) -->
       <div class="goal-leaf-banner ${goalMenuOpen ? 'is-menu-open' : ''}" id="goal-leaf-banner" role="button" tabindex="0" title="클릭하여 온도계 목표설정 열기">
@@ -708,6 +719,12 @@ function bindGrowthEvents(root, eggs, specialEggs) {
   };
   const bigEggBtn = root.querySelector('#btn-toggle-egg-popup');
   if (bigEggBtn) bigEggBtn.onclick = openEggPopup;
+  const sideEggBtn = root.querySelector('#btn-side-tree-egg');
+  if (sideEggBtn) sideEggBtn.onclick = openEggPopup;
+  if (root.dataset?.treeOnly === 'true') {
+    const climberEggBtn = root.querySelector('#tree-climber-egg');
+    if (climberEggBtn) climberEggBtn.onclick = openEggPopup;
+  }
 
   if (eggPopupOpen) {
     const closePopup = () => {

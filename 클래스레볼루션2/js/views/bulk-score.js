@@ -3,7 +3,7 @@
 
 import { store, getStillAvatarUrl, uid } from '../store.js';
 import { applyDirectAdjustments, undoHistoryEntry, resetScores } from '../score-engine.js';
-import { openScoreCardManagerModal, showToast, escapeHtml, escapeAttr } from '../effects.js';
+import { openScoreComposer, openScoreCardManagerModal, showToast, escapeHtml, escapeAttr } from '../effects.js';
 import { playSound } from '../audio.js';
 import { openStudentEditModal } from './students.js';
 import { openCloudDriveSettingsModal } from './assignments.js';
@@ -15,6 +15,8 @@ let historyQuery = '';
 let rosterSearch = '';
 let showPasteDrawer = false;
 let showTrashDrawer = false;
+const selectedRosterIds = new Set();
+let lastClickedRosterIdx = -1;
 
 export function setBulkScoreTab(tab) {
   if (['roster', 'accounts', 'adjust', 'history', 'reset'].includes(tab)) {
@@ -26,6 +28,10 @@ export function renderBulkScoreView(root) {
   if (!root) return;
   const state = store.getState();
   const students = state.students.filter((s) => !s.trashed).sort((a, b) => a.number - b.number);
+  const activeIdSet = new Set(students.map((s) => s.id));
+  for (const id of Array.from(selectedRosterIds)) {
+    if (!activeIdSet.has(id)) selectedRosterIds.delete(id);
+  }
   const trashed = state.students.filter((s) => s.trashed).sort((a, b) => a.number - b.number);
   const groups = [...(state.groups || [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   const groupMap = Object.fromEntries(groups.map((g) => [g.id, g.name]));
@@ -82,12 +88,14 @@ function renderRosterPanel(state, students, trashed, groups) {
   const filtered = q
     ? students.filter((s) => `${s.number} ${s.name}`.toLowerCase().includes(q))
     : students;
+  const allFilteredSelected = filtered.length > 0 && filtered.every((s) => selectedRosterIds.has(s.id));
+  const selectedCount = selectedRosterIds.size;
 
   return `
     <div class="bulk-panel">
       <div class="bulk-toolbar">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <input type="search" id="roster-search-inp" class="c123-input" value="${escapeAttr(rosterSearch)}" placeholder="번호 또는 이름 검색..." style="width:190px;">
+        <div class="c123-toolbar-group">
+          <input type="search" id="roster-search-inp" class="c123-input" value="${escapeAttr(rosterSearch)}" placeholder="번호 또는 이름 검색..." style="width:196px;">
           <button type="button" class="btn-outline ${showPasteDrawer ? 'is-active-soft' : ''}" id="btn-toggle-paste-drawer">
             📋 명단 일괄 붙여넣기
           </button>
@@ -95,20 +103,45 @@ function renderRosterPanel(state, students, trashed, groups) {
             🗑 휴지통 (${trashed.length})
           </button>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;">
+        <div class="c123-toolbar-group">
           <button type="button" class="btn-outline" id="btn-roster-add-new">+ 새 학생 추가</button>
           <button type="button" class="btn-yellow" id="btn-roster-save-inline">명단 변경 저장</button>
         </div>
       </div>
 
+      ${selectedCount > 0 ? `
+        <div class="c123-batch-bar" role="region" aria-label="선택 학생 일괄 작업">
+          <div class="c123-toolbar-group">
+            <span class="c123-selected-badge">✓ ${selectedCount}명 선택됨</span>
+            <button type="button" class="btn-outline is-sm" id="btn-roster-sel-clear">선택 해제</button>
+          </div>
+          <div class="c123-toolbar-group">
+            <select id="roster-batch-group" class="c123-select" aria-label="일괄 배정할 모둠">
+              <option value="__UNASSIGN__">미배치로 변경</option>
+              ${groups.map((g) => `<option value="${g.id}">${escapeHtml(g.name)}</option>`).join('')}
+            </select>
+            <button type="button" class="btn-outline is-sm" id="btn-roster-batch-group">모둠 일괄 변경</button>
+            <span class="c123-v-sep" aria-hidden="true"></span>
+            <button type="button" class="btn-outline is-sm" data-roster-batch-gender="F">여자</button>
+            <button type="button" class="btn-outline is-sm" data-roster-batch-gender="M">남자</button>
+            <span class="c123-v-sep" aria-hidden="true"></span>
+            <button type="button" class="btn-outline is-sm" data-roster-batch-absent="false">출석</button>
+            <button type="button" class="btn-outline is-sm" data-roster-batch-absent="true">결석</button>
+            <span class="c123-v-sep" aria-hidden="true"></span>
+            <button type="button" class="btn-outline is-sm" id="btn-roster-batch-score">🌱 점수 부여</button>
+            <button type="button" class="btn-danger-outline is-sm" id="btn-roster-batch-trash">🗑 선택 삭제</button>
+          </div>
+        </div>
+      ` : ''}
+
       ${showPasteDrawer ? `
         <div class="c123-subdrawer">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+          <div class="c123-subdrawer-head">
             <strong>📋 엑셀 · 한글 명단 일괄 붙여넣기</strong>
-            <span style="font-size:12px;color:#7d7465;">형식: <code>이름</code> 또는 <code>번호 [탭/쉼표] 이름 [탭/쉼표] 성별(남/여) [탭/쉼표] 모둠명</code> (한 줄에 1명)</span>
+            <span>형식: <code>이름</code> 또는 <code>번호 [Tab/쉼표] 이름 [Tab/쉼표] 성별(남/여) [Tab/쉼표] 모둠명</code> (Tab 키 직접 입력 지원 · 한 줄에 1명)</span>
           </div>
           <textarea id="paste-roster-area" class="c123-textarea" rows="4" placeholder="예:&#10;1&#9;김하늘&#9;여&#9;그룹 1&#10;2&#9;이도윤&#9;남&#9;그룹 1"></textarea>
-          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;">
+          <div class="c123-subdrawer-foot">
             <button type="button" class="btn-outline" id="btn-paste-append">기존 명단에 추가</button>
             <button type="button" class="btn-yellow" id="btn-paste-replace">기존 명단 전체 교체</button>
           </div>
@@ -124,9 +157,9 @@ function renderRosterPanel(state, students, trashed, groups) {
                 <div class="c123-trash-item">
                   <img src="${getStillAvatarUrl(t.avatarId)}" alt="" style="width:26px;height:30px;object-fit:contain;">
                   <span><strong>${t.number}번 ${escapeHtml(t.name)}</strong> (${t.score}점)</span>
-                  <div style="margin-left:auto;display:flex;gap:4px;">
-                    <button type="button" class="btn-outline" data-restore-st="${t.id}" style="padding:3px 8px;font-size:11.5px;">복원</button>
-                    <button type="button" class="btn-danger-outline" data-purge-st="${t.id}" style="padding:3px 8px;font-size:11.5px;">영구삭제</button>
+                  <div class="c123-cell-actions" style="margin-left:auto;">
+                    <button type="button" class="btn-outline is-sm" data-restore-st="${t.id}">복원</button>
+                    <button type="button" class="btn-danger-outline is-sm" data-purge-st="${t.id}">영구삭제</button>
                   </div>
                 </div>
               `).join('')}
@@ -136,65 +169,75 @@ function renderRosterPanel(state, students, trashed, groups) {
       ` : ''}
 
       <div class="bulk-table-scroll">
-        <table class="bulk-table">
+        <table class="bulk-table c123-roster-table">
           <thead>
             <tr>
-              <th style="width:74px;">번호</th>
-              <th style="width:68px;">캐릭터</th>
-              <th style="width:170px;">학생 이름</th>
-              <th style="width:108px;">성별</th>
-              <th style="width:160px;">소속 모둠</th>
-              <th style="width:96px;">출결</th>
+              <th class="col-chk">
+                <input type="checkbox" class="c123-chk" id="roster-chk-all" ${allFilteredSelected ? 'checked' : ''} aria-label="전체 학생 선택" title="전체 선택/해제">
+              </th>
+              <th class="is-center" style="width:82px;">번호</th>
+              <th class="is-center" style="width:68px;">캐릭터</th>
+              <th style="width:168px;">학생 이름</th>
+              <th class="is-center" style="width:104px;">성별</th>
+              <th style="width:154px;">소속 모둠</th>
+              <th class="is-center" style="width:104px;">출결</th>
               <th>쑥쑥점수</th>
-              <th style="width:150px;">개별 관리</th>
+              <th class="is-center" style="width:156px;">개별 관리</th>
             </tr>
           </thead>
           <tbody>
             ${filtered.length === 0 ? `
-              <tr><td colspan="8" style="text-align:center;padding:34px;color:#999;">표시할 학생이 없습니다.</td></tr>
-            ` : filtered.map((st) => `
-              <tr data-roster-row="${st.id}">
-                <td>
-                  <input type="number" class="bulk-num-input" data-r-num="${st.id}" min="1" max="999" value="${st.number}" style="width:62px;">
+              <tr><td colspan="9" style="text-align:center;padding:34px;color:#999;">표시할 학생이 없습니다.</td></tr>
+            ` : filtered.map((st, rowIdx) => {
+              const isChecked = selectedRosterIds.has(st.id);
+              return `
+              <tr data-roster-row="${st.id}" class="${isChecked ? 'is-row-selected' : ''}">
+                <td class="col-chk">
+                  <input type="checkbox" class="c123-chk" data-roster-chk="${st.id}" data-roster-idx="${rowIdx}" ${isChecked ? 'checked' : ''} aria-label="${escapeAttr(st.name)} 선택">
                 </td>
-                <td>
+                <td class="is-center">
+                  <input type="number" class="bulk-num-input" data-r-num="${st.id}" min="1" max="999" value="${st.number}" style="width:64px;">
+                </td>
+                <td class="is-center">
                   <button type="button" class="c123-avatar-cell-btn" data-open-st-modal="${st.id}" title="클릭하여 70종 캐릭터 변경">
                     <img src="${getStillAvatarUrl(st.avatarId)}" alt="">
                   </button>
                 </td>
                 <td>
-                  <input type="text" class="c123-input" data-r-name="${st.id}" maxlength="20" value="${escapeAttr(st.name)}" style="width:146px;font-weight:800;">
+                  <input type="text" class="c123-input" data-r-name="${st.id}" maxlength="20" value="${escapeAttr(st.name)}" style="width:148px;font-weight:800;">
                 </td>
-                <td>
-                  <select class="c123-select" data-r-gender="${st.id}">
+                <td class="is-center">
+                  <select class="c123-select" data-r-gender="${st.id}" style="width:86px;">
                     <option value="F" ${st.gender !== 'M' ? 'selected' : ''}>여자</option>
                     <option value="M" ${st.gender === 'M' ? 'selected' : ''}>남자</option>
                   </select>
                 </td>
                 <td>
-                  <select class="c123-select" data-r-group="${st.id}">
+                  <select class="c123-select" data-r-group="${st.id}" style="width:136px;">
                     <option value="">미배치</option>
                     ${groups.map((g) => `<option value="${g.id}" ${st.groupId === g.id ? 'selected' : ''}>${escapeHtml(g.name)}</option>`).join('')}
                   </select>
                 </td>
-                <td>
-                  <label class="c123-inline-chk">
+                <td class="is-center">
+                  <label class="c123-inline-chk ${st.absent ? 'is-absent' : ''}">
                     <input type="checkbox" data-r-absent="${st.id}" ${st.absent ? 'checked' : ''}>
                     <span>${st.absent ? '결석' : '출석'}</span>
                   </label>
                 </td>
                 <td>
-                  <strong style="color:${st.score < 0 ? 'var(--red-penalty)' : 'var(--blue-score)'};font-size:15px;">${st.score}점</strong>
-                  <span style="font-size:11.5px;color:#8c8374;margin-left:4px;">(+${st.positive} / -${st.negative})</span>
+                  <div class="c123-score-inline">
+                    <strong style="color:${st.score < 0 ? 'var(--red-penalty)' : 'var(--blue-score)'};font-size:15px;">${st.score}점</strong>
+                    <span>(+${st.positive} / -${st.negative})</span>
+                  </div>
                 </td>
-                <td>
-                  <div style="display:flex;gap:5px;">
-                    <button type="button" class="btn-outline" data-open-st-modal="${st.id}" style="padding:4px 9px;font-size:12px;">아바타·상세</button>
-                    <button type="button" class="btn-danger-outline" data-trash-st="${st.id}" style="padding:4px 8px;font-size:12px;" title="휴지통으로 이동">삭제</button>
+                <td class="is-center">
+                  <div class="c123-cell-actions">
+                    <button type="button" class="btn-outline is-sm" data-open-st-modal="${st.id}">아바타·상세</button>
+                    <button type="button" class="btn-danger-outline is-sm" data-trash-st="${st.id}" title="휴지통으로 이동">삭제</button>
                   </div>
                 </td>
               </tr>
-            `).join('')}
+            `;}).join('')}
           </tbody>
         </table>
       </div>
@@ -585,6 +628,156 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
       playSound('confirm');
       showToast({ title: '학생 명단 변경사항을 저장했습니다!', tone: 'plus' });
     };
+
+    const pasteAreaEl = root.querySelector('#paste-roster-area');
+    if (pasteAreaEl) {
+      pasteAreaEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Tab' && !e.isComposing) {
+          e.preventDefault();
+          const start = pasteAreaEl.selectionStart ?? pasteAreaEl.value.length;
+          const end = pasteAreaEl.selectionEnd ?? pasteAreaEl.value.length;
+          pasteAreaEl.value = pasteAreaEl.value.slice(0, start) + '\t' + pasteAreaEl.value.slice(end);
+          pasteAreaEl.selectionStart = pasteAreaEl.selectionEnd = start + 1;
+        }
+      });
+    }
+
+    // 1열 체크박스 선택 및 일괄 작업 이벤트
+    const q = rosterSearch.trim().toLowerCase();
+    const filteredList = q
+      ? students.filter((s) => `${s.number} ${s.name}`.toLowerCase().includes(q))
+      : students;
+    const chkAll = root.querySelector('#roster-chk-all');
+    if (chkAll) {
+      const someChecked = filteredList.some((s) => selectedRosterIds.has(s.id));
+      const everyChecked = filteredList.length > 0 && filteredList.every((s) => selectedRosterIds.has(s.id));
+      chkAll.indeterminate = someChecked && !everyChecked;
+      chkAll.onchange = () => {
+        if (chkAll.checked) {
+          filteredList.forEach((s) => selectedRosterIds.add(s.id));
+        } else {
+          filteredList.forEach((s) => selectedRosterIds.delete(s.id));
+        }
+        renderBulkScoreView(root);
+      };
+    }
+
+    const rowChks = [...root.querySelectorAll('[data-roster-chk]')];
+    rowChks.forEach((chk) => {
+      chk.onclick = (e) => {
+        const id = chk.dataset.rosterChk;
+        const idx = Number(chk.dataset.rosterIdx);
+        if (e.shiftKey && lastClickedRosterIdx >= 0 && Number.isFinite(idx)) {
+          const [lo, hi] = [Math.min(lastClickedRosterIdx, idx), Math.max(lastClickedRosterIdx, idx)];
+          for (let i = lo; i <= hi; i++) {
+            const targetId = filteredList[i]?.id;
+            if (!targetId) continue;
+            if (chk.checked) selectedRosterIds.add(targetId);
+            else selectedRosterIds.delete(targetId);
+          }
+        } else {
+          if (chk.checked) selectedRosterIds.add(id);
+          else selectedRosterIds.delete(id);
+        }
+        lastClickedRosterIdx = idx;
+        renderBulkScoreView(root);
+      };
+    });
+
+    const selClearBtn = root.querySelector('#btn-roster-sel-clear');
+    if (selClearBtn) {
+      selClearBtn.onclick = () => {
+        selectedRosterIds.clear();
+        renderBulkScoreView(root);
+      };
+    }
+
+    const batchGroupBtn = root.querySelector('#btn-roster-batch-group');
+    if (batchGroupBtn) {
+      batchGroupBtn.onclick = async () => {
+        const val = root.querySelector('#roster-batch-group')?.value || '__UNASSIGN__';
+        const nextGrp = val === '__UNASSIGN__' ? null : val;
+        const ids = Array.from(selectedRosterIds);
+        await store.update((s) => {
+          for (const id of ids) {
+            const target = s.students.find((x) => x.id === id && !x.trashed);
+            if (!target || target.groupId === nextGrp) continue;
+            target.groupId = nextGrp;
+            if (nextGrp) {
+              const used = s.students.filter((x) => !x.trashed && x.groupId === nextGrp && x.id !== target.id).map((x) => x.seatIndex);
+              let idx = 0;
+              while (used.includes(idx)) idx++;
+              target.seatIndex = idx;
+            } else {
+              target.seatIndex = 0;
+            }
+          }
+        });
+        playSound('confirm');
+        showToast({ title: `선택한 ${ids.length}명의 소속 모둠을 변경했습니다.`, tone: 'plus' });
+      };
+    }
+
+    root.querySelectorAll('[data-roster-batch-gender]').forEach((btn) => {
+      btn.onclick = async () => {
+        const g = btn.dataset.rosterBatchGender === 'M' ? 'M' : 'F';
+        const ids = Array.from(selectedRosterIds);
+        await store.update((s) => {
+          for (const id of ids) {
+            const target = s.students.find((x) => x.id === id && !x.trashed);
+            if (target) target.gender = g;
+          }
+        });
+        playSound('confirm');
+        showToast({ title: `선택한 ${ids.length}명의 성별을 ${g === 'M' ? '남자' : '여자'}로 변경했습니다.`, tone: 'plus' });
+      };
+    });
+
+    root.querySelectorAll('[data-roster-batch-absent]').forEach((btn) => {
+      btn.onclick = async () => {
+        const isAbs = btn.dataset.rosterBatchAbsent === 'true';
+        const ids = Array.from(selectedRosterIds);
+        await store.update((s) => {
+          for (const id of ids) {
+            const target = s.students.find((x) => x.id === id && !x.trashed);
+            if (target) target.absent = isAbs;
+          }
+        });
+        playSound('confirm');
+        showToast({ title: `선택한 ${ids.length}명을 ${isAbs ? '결석' : '출석'} 처리했습니다.`, tone: 'plus' });
+      };
+    });
+
+    const batchScoreBtn = root.querySelector('#btn-roster-batch-score');
+    if (batchScoreBtn) {
+      batchScoreBtn.onclick = () => {
+        const ids = Array.from(selectedRosterIds);
+        if (ids.length === 0) return;
+        openScoreComposer({
+          studentIds: ids,
+          initialType: 'positive',
+          onApplied: () => renderBulkScoreView(root),
+        });
+      };
+    }
+
+    const batchTrashBtn = root.querySelector('#btn-roster-batch-trash');
+    if (batchTrashBtn) {
+      batchTrashBtn.onclick = async () => {
+        const ids = Array.from(selectedRosterIds);
+        if (ids.length === 0) return;
+        if (!confirm(`선택한 학생 ${ids.length}명을 휴지통으로 이동할까요?`)) return;
+        await store.update((s) => {
+          for (const id of ids) {
+            const target = s.students.find((x) => x.id === id);
+            if (target) target.trashed = true;
+          }
+        });
+        selectedRosterIds.clear();
+        playSound('confirm');
+        showToast({ title: `${ids.length}명을 휴지통으로 이동했습니다.` });
+      };
+    }
 
     const handlePaste = async (replaceAll) => {
       const area = root.querySelector('#paste-roster-area');

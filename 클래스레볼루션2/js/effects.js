@@ -73,15 +73,26 @@ export function showCounterToast({ positive = true, totalCount = 1, duration = 2
   }, duration);
 }
 
-/** 점수/황금알/목표 결과에 맞는 원본 연출 큐 등록 */
+/** 점수/황금알/목표 결과에 맞는 원본 연출 큐 등록 (+ 외부 만능칠판7 열려 있을 때 실시간 피드백 이펙트 전송) */
 export function presentOutcome(outcome, { forceToast = false } = {}) {
   if (!outcome) return;
   const mode = getActiveModeFn();
   const useToast = forceToast || (mode !== 'students' && mode !== 'seats' && mode !== 'growth');
+  const fromWb7 = outcome.reason === '만능칠판7 점수판 연동';
+  const wbFxItems = [];
 
   if (outcome.kind === 'score') {
     const isPos = outcome.delta > 0;
     const totalPoints = Math.abs(outcome.delta) * (outcome.targets?.length || 1);
+
+    if (!fromWb7) {
+      wbFxItems.push({
+        type: isPos ? 'positive' : 'negative',
+        delta: outcome.delta,
+        reason: outcome.reason,
+        targets: outcome.targets,
+      });
+    }
 
     if (useToast) {
       playSound(isPos ? 'plusBig' : 'minusBig');
@@ -96,6 +107,13 @@ export function presentOutcome(outcome, { forceToast = false } = {}) {
     }
 
     if (outcome.eggsDelta > 0) {
+      if (!fromWb7) {
+        wbFxItems.push({
+          type: 'egg',
+          delta: outcome.eggsDelta,
+          eggsNow: outcome.eggsNow,
+        });
+      }
       if (!useToast) {
         fxQueue.push({
           type: 'egg',
@@ -103,7 +121,6 @@ export function presentOutcome(outcome, { forceToast = false } = {}) {
           eggsNow: outcome.eggsNow,
         });
       }
-      // 개인점수 누적 황금알 상승 사운드는 추후 전용 사운드 추가 전까지 재생하지 않음
     } else if (outcome.eggsDelta < 0) {
       playSound('eggDown');
     }
@@ -111,17 +128,35 @@ export function presentOutcome(outcome, { forceToast = false } = {}) {
     if (Array.isArray(outcome.achievedGoals)) {
       for (const goal of outcome.achievedGoals) {
         fxQueue.push({ type: 'goal', goal, eggsNow: outcome.eggsNow });
+        wbFxItems.push({ type: 'goal', goal, eggsNow: outcome.eggsNow });
       }
     }
   } else if (outcome.kind === 'egg') {
-    // 황금알 직접 부여/차감: 목표 달성 시 회전 갈색 원 목표 달성 연출, 눈금 이동 사운드는 growth 뷰 루프에서 매 눈금마다 재생
+    if (!fromWb7 && outcome.delta !== 0) {
+      wbFxItems.push({
+        type: outcome.delta > 0 ? 'egg' : 'egg-minus',
+        delta: outcome.delta,
+        eggsNow: outcome.eggsNow,
+        playEggSound: true,
+      });
+    }
     if (Array.isArray(outcome.achievedGoals) && outcome.achievedGoals.length > 0) {
       for (const goal of outcome.achievedGoals) {
         fxQueue.push({ type: 'goal', goal, eggsNow: outcome.eggsNow });
+        wbFxItems.push({ type: 'goal', goal, eggsNow: outcome.eggsNow });
       }
     } else if (mode !== 'growth') {
       playSound(outcome.delta > 0 ? 'eggUp' : 'eggDown');
     }
+  }
+
+  if (wbFxItems.length > 0) {
+    window.dispatchEvent(new CustomEvent('class123:fx-dispatched', {
+      detail: {
+        items: wbFxItems,
+        mutedOnSameDevice: typeof document !== 'undefined' && document.visibilityState === 'visible',
+      },
+    }));
   }
 
   runNextFx();
@@ -130,6 +165,12 @@ export function presentOutcome(outcome, { forceToast = false } = {}) {
 /** 목표 달성 축하 연출 단독 미리보기 */
 export function playGoalCelebration(goal, eggsNow) {
   fxQueue.push({ type: 'goal', goal, eggsNow });
+  window.dispatchEvent(new CustomEvent('class123:fx-dispatched', {
+    detail: {
+      items: [{ type: 'goal', goal, eggsNow }],
+      mutedOnSameDevice: typeof document !== 'undefined' && document.visibilityState === 'visible',
+    },
+  }));
   runNextFx();
 }
 

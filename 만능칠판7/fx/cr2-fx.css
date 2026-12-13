@@ -1,0 +1,595 @@
+/* 만능칠판7 전용 클래스123 점수 피드백 풀스크린 이펙트 (상점 날개 메달 무회전 적용) */
+
+.wb7-fx-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 9800;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: clamp(18px, 3vh, 34px) 32px 0;
+  cursor: pointer;
+  user-select: none;
+  font-family: "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+}
+.wb7-fx-stage[hidden] {
+  display: none !important;
+}
+
+@keyframes wb7-fx-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* 2프레임 움직이는 아바타 */
+.wb7-fx-stage .avatar-fx-sprite {
+  display: inline-block;
+  width: 126px;
+  height: 156px;
+  background-repeat: no-repeat;
+  background-size: 200% 100%;
+  background-position: 0% 0%;
+  animation: wb7-avatar-fx-dance 0.55s infinite;
+}
+@keyframes wb7-avatar-fx-dance {
+  0%, 49.9% { background-position: 0% 0%; }
+  50%, 100% { background-position: 100% 0%; }
+}
+
+/* (A) 상점(으쓱) 연출 — 날개 메달 회전 없이 곧게 상승 */
+.wb7-fx-stage.fx-positive {
+  background: #29ace2;
+  padding-bottom: 0;
+  animation: wb7-fx-sky-phase 2.3s ease-in-out both;
+}
+.wb7-fx-stage.fx-positive::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 185%;
+  background: url('./bg-effect-wow-cloud.png') center top / 100% 100% no-repeat;
+  will-change: transform, opacity;
+  animation: wb7-fx-clouds-drop 2.1s cubic-bezier(0.25, 0.1, 0.25, 1) both;
+  pointer-events: none;
+  z-index: 0;
+}
+@keyframes wb7-fx-sky-phase {
+  0%, 70% { background-color: #3f5863; }
+  100% { background-color: #29ace2; }
+}
+@keyframes wb7-fx-clouds-drop {
+  0%   { transform: translate3d(0, -32%, 0); opacity: 0.48; }
+  45%  { transform: translate3d(0, -18%, 0); opacity: 1; }
+  100% { transform: translate3d(0, 0%, 0); opacity: 1; }
+}
+
+/* (B) 감점(머쓱) 연출 */
+.wb7-fx-stage.fx-negative {
+  background: #3b3e45;
+  padding-bottom: 0;
+  animation: wb7-fx-storm-bg 1.65s ease-in-out both;
+}
+.wb7-fx-stage.fx-negative::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: url('./bg-effect-oops-cloud.png') center center / 100% 100% no-repeat;
+  pointer-events: none;
+  z-index: 0;
+}
+.wb7-fx-stage .fx-storm-rain {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 600px;
+  height: 410px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+  will-change: transform;
+  animation: wb7-fx-storm-rain-drop 1.0s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.wb7-fx-stage .fx-storm-rain-sprite {
+  position: absolute;
+  top: 6px;
+  width: 340px;
+  height: 310px;
+  background: url('./sp_effect_oops.png') -1004.6px -17.5px / 1360px 1042px no-repeat;
+  will-change: transform, opacity;
+  animation: wb7-fx-rain-fall 1.05s linear infinite;
+}
+.wb7-fx-stage .fx-storm-rain-sprite.r1 { left: 16px; }
+.wb7-fx-stage .fx-storm-rain-sprite.r2 { left: 132px; animation-delay: -0.35s; }
+.wb7-fx-stage .fx-storm-rain-sprite.r3 { right: 16px; animation-delay: -0.70s; }
+.wb7-fx-stage .fx-storm-clouds {
+  position: absolute;
+  top: -12px;
+  left: 0;
+  right: 0;
+  height: 240px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 2;
+  will-change: transform;
+  animation: wb7-fx-storm-cloud-drop 1.0s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.wb7-fx-stage .fx-storm-cloud-main {
+  width: 680px;
+  height: 256px;
+  background: url('./sp_effect_oops.png') -25.4px 0 / 1573px 1205px no-repeat;
+}
+@keyframes wb7-fx-storm-bg {
+  0%, 60% { background-color: #9b4242; }
+  100% { background-color: #3b3e45; }
+}
+@keyframes wb7-fx-storm-cloud-drop {
+  0%   { transform: translate3d(0, -40px, 0); }
+  100% { transform: translate3d(0, 0, 0); }
+}
+@keyframes wb7-fx-storm-rain-drop {
+  0%   { transform: translate3d(-50%, -40px, 0); }
+  100% { transform: translate3d(-50%, 0, 0); }
+}
+@keyframes wb7-fx-rain-fall {
+  0%   { transform: translate3d(28px, -48px, 0); opacity: 0; }
+  20%  { opacity: 0.92; }
+  80%  { opacity: 0.88; }
+  100% { transform: translate3d(-36px, 74px, 0); opacity: 0; }
+}
+
+/* (C) 날개 달린 황금알 획득 / 차감 연출 */
+.wb7-fx-stage.fx-egg {
+  background: rgba(0, 0, 0, 0.88);
+  justify-content: center;
+  gap: 28px;
+  padding: 0;
+  animation: wb7-fx-fade-in 0.2s ease-out;
+}
+.wb7-fx-stage .fx-winged-egg-wrap {
+  position: relative;
+  width: 420px;
+  height: 210px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.wb7-fx-stage .fx-egg-wing {
+  position: absolute;
+  top: 26px;
+  width: 166px;
+  height: 115px;
+  background-image: url('./sp_effect_wow.png');
+  background-size: 768.8px 589px;
+  background-repeat: no-repeat;
+  filter: brightness(1.35) saturate(0.05);
+}
+.wb7-fx-stage .fx-egg-wing.is-left {
+  left: 14px;
+  background-position: 0 -43.4px;
+  transform-origin: right center;
+  animation: wb7-fx-wing-l 0.42s ease-in-out infinite alternate;
+}
+.wb7-fx-stage .fx-egg-wing.is-right {
+  right: 14px;
+  background-position: -167.4px -43.4px;
+  transform-origin: left center;
+  animation: wb7-fx-wing-r 0.42s ease-in-out infinite alternate;
+}
+@keyframes wb7-fx-wing-l {
+  from { transform: rotate(-10deg); }
+  to { transform: rotate(12deg); }
+}
+@keyframes wb7-fx-wing-r {
+  from { transform: rotate(10deg); }
+  to { transform: rotate(-12deg); }
+}
+.wb7-fx-stage .fx-egg-body {
+  position: relative;
+  z-index: 2;
+  width: 138px;
+  height: 165px;
+  background: url('./sp_board_tree.png') -641.9px 0 / 788.6px 690px no-repeat;
+  display: grid;
+  place-items: center;
+  animation: wb7-fx-egg-pop 0.45s cubic-bezier(0.22, 1.35, 0.4, 1);
+}
+.wb7-fx-stage .fx-egg-body span {
+  font-size: 48px;
+  font-weight: 900;
+  color: #5b3704;
+  font-variant-numeric: tabular-nums;
+  margin-top: 8px;
+}
+@keyframes wb7-fx-egg-pop {
+  from { transform: scale(0.4); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+.wb7-fx-stage .fx-egg-caption {
+  font-size: 36px;
+  font-weight: 900;
+  color: #ffde42;
+  text-align: center;
+  line-height: 1.35;
+}
+.wb7-fx-stage .fx-egg-caption.is-minus {
+  color: #ff98a8;
+}
+
+/* (D) 황금알 목표 달성 연출 */
+.wb7-fx-stage.fx-goal {
+  background: rgba(8, 28, 36, 0.78);
+  justify-content: center;
+  padding: 0;
+  animation: wb7-fx-fade-in 0.2s ease-out;
+}
+.wb7-fx-stage .fx-goal-circle-wrap {
+  position: relative;
+  width: 470px;
+  height: 470px;
+  display: grid;
+  place-items: center;
+}
+.wb7-fx-stage .fx-goal-circle {
+  width: 456px;
+  height: 456px;
+  border-radius: 50%;
+  background: #915f3c;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 26px;
+  box-sizing: border-box;
+  animation: wb7-fx-goal-spin-in 0.78s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes wb7-fx-goal-spin-in {
+  0%   { transform: translateY(620px) rotate(0deg) scale(0.6); opacity: 0; }
+  18%  { opacity: 1; }
+  100% { transform: translateY(0) rotate(360deg) scale(1); opacity: 1; }
+}
+.wb7-fx-stage .fx-goal-coin-wrap {
+  position: relative;
+  width: 140px;
+  height: 98px;
+  display: grid;
+  place-items: center;
+}
+.wb7-fx-stage .fx-goal-big-coin {
+  width: 82px;
+  height: 89px;
+  background: url('./sp_board_tree.png') -194.2px -173.4px / 460.4px 402.8px no-repeat;
+}
+.wb7-fx-stage .fx-goal-spark {
+  position: absolute;
+  background-image: url('./sp_board_tree.png');
+  background-size: 640px 560px;
+  background-repeat: no-repeat;
+  animation: wb7-fx-spark-twinkle 0.6s ease-in-out infinite alternate;
+}
+.wb7-fx-stage .fx-goal-spark.s1 { width: 23px; height: 22px; background-position: -270px -412px; left: 4px; top: 18px; }
+.wb7-fx-stage .fx-goal-spark.s2 { width: 29px; height: 28px; background-position: -372px -425px; right: 2px; top: 10px; animation-delay: 0.2s; }
+.wb7-fx-stage .fx-goal-spark.s3 { width: 18px; height: 17px; background-position: -393px -391px; right: 16px; bottom: 8px; animation-delay: 0.4s; }
+@keyframes wb7-fx-spark-twinkle {
+  from { transform: scale(0.75); opacity: 0.65; }
+  to { transform: scale(1.15); opacity: 1; }
+}
+.wb7-fx-stage .fx-goal-label {
+  font-size: 20px;
+  font-weight: 800;
+  color: #ffde52;
+}
+.wb7-fx-stage .fx-goal-reward-name {
+  font-size: 32px;
+  font-weight: 900;
+  color: #fff;
+  text-align: center;
+  line-height: 1.2;
+  max-width: 360px;
+  word-break: keep-all;
+}
+.wb7-fx-stage .fx-goal-big-egg {
+  margin-top: 6px;
+  width: 148px;
+  height: 174px;
+  background: url('./sp_board_tree.png') 0 -141.2px / 361.5px 316.3px no-repeat;
+  display: grid;
+  place-items: center;
+}
+.wb7-fx-stage .fx-goal-big-egg span {
+  font-size: 46px;
+  font-weight: 900;
+  color: #5b3704;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 공통 상단 배지 & 점수 표기 */
+.wb7-fx-stage .fx-heading {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+.wb7-fx-stage .fx-medal-wrap {
+  position: relative;
+  width: 288px;
+  height: 112px;
+  display: grid;
+  place-items: center;
+  will-change: transform, opacity;
+  animation: wb7-fx-medal-intro 2.65s both;
+}
+/* 날개 상점 메달 무회전 직선 상승 */
+@keyframes wb7-fx-medal-intro {
+  0% {
+    transform: translate3d(0, 78vh, 0) scale(0.32);
+    opacity: 0;
+    animation-timing-function: ease-out;
+  }
+  10% {
+    transform: translate3d(0, 66vh, 0) scale(0.48);
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.25, 0.1, 0.25, 1);
+  }
+  75% {
+    transform: translate3d(0, 14vh, 0) scale(1.85);
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 1;
+  }
+}
+.wb7-fx-stage .fx-wing-l,
+.wb7-fx-stage .fx-wing-r {
+  position: absolute;
+  top: 23px;
+  width: 93.8px;
+  height: 64.75px;
+  background-image: url('./sp_effect_wow.png');
+  background-size: 434px 332.5px;
+  background-repeat: no-repeat;
+}
+.wb7-fx-stage .fx-wing-l {
+  left: 6px;
+  background-position: 0 -24.5px;
+  transform-origin: right center;
+  animation: wb7-fx-wing-l-flap 0.32s ease-in-out infinite alternate;
+}
+.wb7-fx-stage .fx-wing-r {
+  right: 6px;
+  background-position: -94.5px -24.5px;
+  transform-origin: left center;
+  animation: wb7-fx-wing-r-flap 0.32s ease-in-out infinite alternate;
+}
+@keyframes wb7-fx-wing-l-flap {
+  from { transform: rotate(-12deg) scale(0.98); }
+  to   { transform: rotate(12deg) scale(1.04); }
+}
+@keyframes wb7-fx-wing-r-flap {
+  from { transform: rotate(12deg) scale(0.98); }
+  to   { transform: rotate(-12deg) scale(1.04); }
+}
+.wb7-fx-stage .fx-medal-disc {
+  position: relative;
+  z-index: 2;
+  width: 112px;
+  height: 112px;
+  background: url('./sp_effect_wow.png') -192.5px -3.5px / 434px 332.5px no-repeat;
+  display: grid;
+  place-items: center;
+}
+.wb7-fx-stage .fx-medal-star {
+  width: 46.2px;
+  height: 47.6px;
+  background: url('./sp_effect_wow.png') -347.9px -34.65px / 434px 332.5px no-repeat;
+}
+.wb7-fx-stage .fx-medal-spark {
+  position: absolute;
+  z-index: 3;
+  width: 24px;
+  height: 26px;
+  background-image: url('./sp_effect_wow.png');
+  background-size: 434px 332.5px;
+  background-repeat: no-repeat;
+  pointer-events: none;
+  animation: wb7-fx-medal-spark 0.65s ease-in-out infinite alternate;
+}
+.wb7-fx-stage .fx-medal-spark.s1 { left: 96px; top: 12px; background-position: -194px -139px; }
+.wb7-fx-stage .fx-medal-spark.s2 { right: 96px; bottom: 12px; background-position: -245px -148px; animation-delay: 0.28s; }
+@keyframes wb7-fx-medal-spark {
+  0%   { opacity: 0.35; transform: scale(0.7) rotate(0deg); }
+  100% { opacity: 1; transform: scale(1.18) rotate(12deg); }
+}
+
+.wb7-fx-stage .fx-storm-badge-wrap {
+  position: relative;
+  width: 112px;
+  height: 112px;
+  background: url('./sp_effect_oops.png') -192.5px -3.5px / 434px 332.5px no-repeat;
+  will-change: transform, opacity;
+  animation: wb7-fx-storm-badge 1.55s both;
+}
+@keyframes wb7-fx-storm-badge {
+  0%   { transform: translate3d(0, 70vh, 0) scale(0.32) rotate(0deg); opacity: 0; }
+  12%  { transform: translate3d(0, 62vh, 0) scale(0.46) rotate(-65deg); opacity: 1; }
+  65%  { transform: translate3d(0, 14vh, 0) scale(1.85) rotate(-360deg); opacity: 1; }
+  100% { transform: translate3d(0, 0, 0) scale(1) rotate(-360deg); opacity: 1; }
+}
+
+.wb7-fx-stage .fx-score-banner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  margin-top: 2px;
+  opacity: 0;
+  animation: wb7-fx-reveal-pop 0.36s cubic-bezier(0.22, 1.25, 0.38, 1) 2.25s forwards;
+}
+.wb7-fx-stage.fx-negative .fx-score-banner { animation-delay: 1.25s; }
+.wb7-fx-stage .fx-score-total {
+  font-size: 44px;
+  font-weight: 900;
+  line-height: 1.04;
+  color: #fff35c;
+  text-shadow: 0 3px 12px rgba(0, 0, 0, 0.24);
+  font-variant-numeric: tabular-nums;
+}
+.wb7-fx-stage.fx-negative .fx-score-total { color: #ff98a8; }
+.wb7-fx-stage .fx-reason-title {
+  margin: 2px 0 0;
+  font-size: 30px;
+  font-weight: 900;
+  color: #fff;
+  text-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
+  opacity: 0;
+  animation: wb7-fx-reveal-pop 0.36s cubic-bezier(0.22, 1.25, 0.38, 1) 2.30s forwards;
+}
+.wb7-fx-stage.fx-negative .fx-reason-title { animation-delay: 1.30s; }
+
+@keyframes wb7-fx-reveal-pop {
+  0%   { opacity: 0; transform: translateY(14px) scale(0.86); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.wb7-fx-stage .fx-actors-viewport {
+  position: relative;
+  z-index: 3;
+  width: 100%;
+  max-width: 1240px;
+  display: flex;
+  justify-content: center;
+}
+.wb7-fx-stage .fx-actors-viewport.is-scrolling {
+  width: min(100%, 1032px);
+  max-width: 1032px;
+  overflow: hidden;
+  justify-content: flex-start;
+  padding: 0 12px;
+  box-sizing: border-box;
+}
+.wb7-fx-stage .fx-actors-row {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  max-width: 1240px;
+  padding: 4px 20px;
+}
+.wb7-fx-stage .fx-actors-row.is-compact { gap: 10px 12px; }
+.wb7-fx-stage .fx-actors-row.is-marquee-track {
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  max-width: none;
+  width: max-content;
+  gap: 12px;
+  padding: 4px 0;
+  will-change: transform;
+  transform: translate3d(0, 0, 0);
+}
+.wb7-fx-stage .fx-actor-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  opacity: 0;
+  animation: wb7-fx-actor-flip-y 0.32s cubic-bezier(0.22, 1, 0.36, 1) var(--flip-delay, 2.1s) forwards;
+}
+.wb7-fx-stage.fx-positive .fx-actor-card {
+  animation: wb7-fx-reveal-pop 0.32s cubic-bezier(0.22, 1.25, 0.38, 1) var(--flip-delay, 2.1s) forwards;
+}
+@keyframes wb7-fx-actor-flip-y {
+  0%   { opacity: 0; transform: perspective(520px) rotateY(-90deg) scaleX(0.08); }
+  100% { opacity: 1; transform: perspective(520px) rotateY(0deg) scaleX(1); }
+}
+.wb7-fx-stage .fx-actor-card.is-white-flash .fx-actor-still,
+.wb7-fx-stage .fx-actor-card.is-white-flash .fx-actor-anim {
+  filter: brightness(0) invert(1) drop-shadow(0 0 6px rgba(255, 255, 255, 0.92)) !important;
+}
+.wb7-fx-stage .fx-actors-row.is-compact .fx-actor-card .avatar-fx-sprite {
+  width: 90px;
+  height: 112px;
+}
+.wb7-fx-stage .fx-actor-card img.fx-still-img {
+  width: 126px;
+  height: 156px;
+  object-fit: contain;
+}
+.wb7-fx-stage.fx-negative .fx-actor-card img.fx-still-img {
+  filter: saturate(0.86) brightness(0.98);
+}
+.wb7-fx-stage .fx-actors-row.is-compact .fx-actor-card img.fx-still-img {
+  width: 90px;
+  height: 112px;
+}
+.wb7-fx-stage .fx-actor-name {
+  color: #194052;
+  font-size: 20px;
+  font-weight: 800;
+  text-shadow: 0 1px 4px rgba(255, 255, 255, 0.25);
+}
+.wb7-fx-stage.fx-negative .fx-actor-name {
+  color: #f3cd49;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+.wb7-fx-stage .fx-actors-row.is-compact .fx-actor-name {
+  font-size: 16px;
+}
+
+.wb7-fx-stage .fx-bottom-cheer {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.wb7-fx-stage .fx-cheer-pill {
+  padding: 9px 26px;
+  border-radius: 6px;
+  background: #2b8be0;
+  color: #fff;
+  font-size: 17px;
+  font-weight: 800;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+  opacity: 0;
+  animation: wb7-fx-reveal-pop 0.36s ease-out 2.20s forwards;
+}
+.wb7-fx-stage.fx-negative .fx-cheer-pill {
+  background: #eb5246;
+  animation-delay: 1.22s;
+}
+.wb7-fx-stage .fx-mascot {
+  position: relative;
+  width: 119px;
+  height: 112px;
+  background: url('./sp_effect_wow.png') 0 -330.4px / 583.5px 447.1px no-repeat;
+  opacity: 0;
+  transform-style: preserve-3d;
+}
+.wb7-fx-stage .fx-mascot.fx-positive-mascot {
+  animation: wb7-fx-mascot-flip 0.65s cubic-bezier(0.22, 1, 0.36, 1) 1.98s both;
+}
+.wb7-fx-stage .fx-mascot.fx-negative-mascot {
+  background-image: url('./sp_effect_oops.png');
+  animation: wb7-fx-mascot-flip 0.62s cubic-bezier(0.22, 1, 0.36, 1) 1.00s both;
+}
+@keyframes wb7-fx-mascot-flip {
+  0%   { opacity: 0; transform: perspective(600px) translate3d(0, 96px, 0) rotateY(0deg) scale(0.86); }
+  15%  { opacity: 1; }
+  100% { opacity: 1; transform: perspective(600px) translate3d(0, 0, 0) rotateY(720deg) scale(1); }
+}

@@ -4,6 +4,7 @@ import { store, getStillAvatarUrl, getFxAvatarUrl, uid } from '../store.js';
 import { openScoreComposer, showToast, escapeHtml, escapeAttr } from '../effects.js';
 import { resetScores } from '../score-engine.js';
 import { playSound } from '../audio.js';
+import { renderGrowthView } from './growth.js';
 
 // 자리배치 기하 상수 (16:9 학생카드 152x85.5 → 1500x726 공간에 가로 2열 모둠 4개, 세로 2행 모둠 3개 여유 배치)
 const SEAT_W = 152;
@@ -768,6 +769,7 @@ function collectUiObstacleRects(root, scrollEl, pad = 6) {
     '.seat-edit-left-group',
     '.seat-flip-pill',
     '.seat-pick-btn-group',
+    '.students-shell.has-side-tree .goal-leaf-banner',
   ];
   const rects = [];
   for (const sel of selectors) {
@@ -979,8 +981,15 @@ export function renderStudentsView(root) {
     : selectedNames.join(', ');
 
   const isAvatarShown = viewKind === 'seats' ? Boolean(prefs.seatShowAvatars) : prefs.showAvatars !== false;
+  const showTree = prefs.showTreeOnStudents !== false;
   const curZoom = getUserZoom(viewKind, state);
   const isDefaultZoom = Math.abs(curZoom - 1) < 0.005;
+
+  // 재렌더링 중에도 진행 중인 황금알 눈금 이동 애니메이션이 끊기지 않도록 기존 트리 DOM 노드 보존
+  let treeOverlayEl = root.querySelector('#students-tree-overlay');
+  if (treeOverlayEl) {
+    treeOverlayEl.remove();
+  }
 
   // 최상단 바 없이 내부영역 좌상단·우상단에 띄우는 플로팅 패널 HTML
   const topFloatingHtml = `
@@ -1020,7 +1029,7 @@ export function renderStudentsView(root) {
   `;
 
   root.innerHTML = `
-    <div class="students-shell ${prefs.showNumbers ? '' : 'hide-numbers'} ${hideAvatarsClass}">
+    <div class="students-shell ${prefs.showNumbers ? '' : 'hide-numbers'} ${hideAvatarsClass} ${showTree ? 'has-side-tree' : ''}">
       ${attendanceMode ? `
         <div class="seat-edit-banner" style="margin-top:8px;border-radius:6px;">
           <span>📋 <strong>출석체크 모드</strong> — 학생을 클릭하면 출석/결석 상태가 전환됩니다. (결석 학생은 뽑기·전체선택에서 제외)</span>
@@ -1087,21 +1096,33 @@ export function renderStudentsView(root) {
                 <i class="sp-icon sp-attend-badge" aria-hidden="true"></i>
                 <span>출석체크</span>
               </button>
-              <div class="bottom-mini-stack">
-                <button type="button" class="bottom-mini-link" id="btn-reset-scores">
-                  <i class="sp-icon sp-reset-arrow" aria-hidden="true"></i> 점수초기화
-                </button>
-                <button type="button" class="bottom-mini-link" id="btn-manage-students">
-                  <i class="sp-icon sp-gear-mini" aria-hidden="true"></i> 학생설정
-                </button>
-              </div>
+              <button type="button" class="attend-btn tree-opt-btn ${showTree ? 'is-active' : ''}" id="btn-toggle-students-tree" aria-pressed="${showTree ? 'true' : 'false'}" title="우측 황금알 나무 표시/숨기기">
+                <i class="sp-icon sp-egg-nav" aria-hidden="true"></i>
+                <span>황금알 나무</span>
+              </button>
             </div>
           `}
         </div>
         </div>
       </div>
+      <div id="students-tree-slot"></div>
     </div>
   `;
+
+  const treeSlot = root.querySelector('#students-tree-slot');
+  if (treeSlot) {
+    if (!treeOverlayEl) {
+      treeOverlayEl = document.createElement('div');
+      treeOverlayEl.id = 'students-tree-overlay';
+      treeOverlayEl.className = 'students-tree-overlay';
+      treeOverlayEl.dataset.treeOnly = 'true';
+    }
+    treeOverlayEl.hidden = !showTree;
+    treeSlot.replaceWith(treeOverlayEl);
+    if (showTree) {
+      renderGrowthView(treeOverlayEl);
+    }
+  }
 
   bindStudentsEvents(root, state, activeStudents);
   applyStudentsUiScale(root);
@@ -1590,15 +1611,15 @@ function bindStudentsEvents(root, state, activeStudents) {
     };
   }
 
-  const resetScoresBtn = root.querySelector('#btn-reset-scores');
-  if (resetScoresBtn) {
-    resetScoresBtn.onclick = () => {
-      if (selectedIds.size > 0) openResetScoreModal();
-      else navigateCallback?.('bulk', { tab: 'reset' });
+  const toggleTreeBtn = root.querySelector('#btn-toggle-students-tree');
+  if (toggleTreeBtn) {
+    toggleTreeBtn.onclick = async () => {
+      await store.update((s) => {
+        s.uiPrefs.showTreeOnStudents = !(s.uiPrefs.showTreeOnStudents !== false);
+      });
+      playSound('confirm');
     };
   }
-  const manageStudentsBtn = root.querySelector('#btn-manage-students');
-  if (manageStudentsBtn) manageStudentsBtn.onclick = () => navigateCallback?.('bulk', { tab: 'roster' });
 }
 
 /** 자유형 자리배치 전용 인터랙션 (모둠 통째 드래그·틈새삽입·자석격자 / 학생 2명 클릭 자리교환 / 점선 '+' 새 모둠) */
@@ -3785,6 +3806,19 @@ export function openRosterManagerModal() {
       showToast({ title: '학생 접속 계정이 저장되었습니다!', tone: 'plus' });
       renderModal();
     };
+
+    const modalPasteArea = backdrop.querySelector('#paste-roster-area');
+    if (modalPasteArea) {
+      modalPasteArea.addEventListener('keydown', (e) => {
+        if (e.key === 'Tab' && !e.isComposing) {
+          e.preventDefault();
+          const start = modalPasteArea.selectionStart ?? modalPasteArea.value.length;
+          const end = modalPasteArea.selectionEnd ?? modalPasteArea.value.length;
+          modalPasteArea.value = modalPasteArea.value.slice(0, start) + '\t' + modalPasteArea.value.slice(end);
+          modalPasteArea.selectionStart = modalPasteArea.selectionEnd = start + 1;
+        }
+      });
+    }
 
     const handlePaste = async (replaceAll) => {
       const text = backdrop.querySelector('#paste-roster-area').value;

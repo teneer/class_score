@@ -298,7 +298,10 @@ function buildCr2Sig(c, teamList) {
     teams: (teamList || []).map(t => ({
       id: String(t?.id || ''),
       name: String(t?.name || ''),
-      score: Math.trunc(Number(t?.score) || 0)
+      score: Math.trunc(Number(t?.score) || 0),
+      members: Array.isArray(t?.members)
+        ? t.members.map(m => `${m.id}:${m.name}:${m.avatarId}`).join(',')
+        : ''
     }))
   });
 }
@@ -335,11 +338,18 @@ function applyCr2Packet(packet) {
   if (packet.rev && packet.rev === lastCr2Rev) return;
 
   const nextCount = Math.max(minScore, Math.min(maxScore, Math.trunc(Number(packet.count) || 0)));
-  const nextTeams = packet.teams.slice(0, 24).map((t, idx) => ({
-    id: String(t?.id || ('grp-' + (idx + 1))),
-    name: String(t?.name || ('모둠 ' + (idx + 1))).trim() || ('모둠 ' + (idx + 1)),
-    score: Math.max(minScore, Math.min(maxScore, Math.trunc(Number(t?.score) || 0)))
-  }));
+  const nextTeams = packet.teams.slice(0, 24).map((t, idx) => {
+    const prevTeam = teams.find(x => x.id === String(t?.id || ''));
+    const members = Array.isArray(t?.members)
+      ? t.members.map(m => ({ id: String(m.id || ''), name: String(m.name || ''), avatarId: Number(m.avatarId) || 1 }))
+      : (Array.isArray(prevTeam?.members) ? prevTeam.members : []);
+    return {
+      id: String(t?.id || ('grp-' + (idx + 1))),
+      name: String(t?.name || ('모둠 ' + (idx + 1))).trim() || ('모둠 ' + (idx + 1)),
+      score: Math.max(minScore, Math.min(maxScore, Math.trunc(Number(t?.score) || 0))),
+      members
+    };
+  });
 
   const incomingSig = buildCr2Sig(nextCount, nextTeams);
   lastCr2Rev = packet.rev || '';
@@ -436,7 +446,12 @@ function seedFromCr2IndexedDbIfNeeded() {
             const sum = members.reduce((acc, m) => acc + (Math.trunc(Number(m.score)) || 0), 0);
             const base = baseMode === 'avg' ? (members.length ? Math.floor(sum / members.length) : 0) : sum;
             const sp = Math.trunc(Number(specialMap[g.id] || 0));
-            return { id: String(g.id), name: String(g.name || '모둠'), score: base + sp };
+            return {
+              id: String(g.id),
+              name: String(g.name || '모둠'),
+              score: base + sp,
+              members: members.map(m => ({ id: String(m.id), name: String(m.name || ''), avatarId: Number(m.avatarId) || 1 }))
+            };
           });
           const seededPacket = {
             rev: 'cr2-idb-seed-' + Date.now(),
@@ -853,6 +868,16 @@ function changeClassScore(amount) {
   renderBatchControls();
   saveToStorage(effect,undefined,key);
   if (!sharedMode) showQuickUndo([],count-lastScoreChange.count);
+  window.frameElement?.dispatchEvent(new CustomEvent('wb7-local-score-fx', {
+    detail: {
+      items: [{
+        type: amount > 0 ? 'egg' : 'egg-minus',
+        delta: amount,
+        eggsNow: count,
+        playEggSound: false
+      }]
+    }
+  }));
 }
 function increment() { changeClassScore(step); }
 function decrement() { changeClassScore(-step); }
@@ -1043,7 +1068,32 @@ function changeTeamScores(indices, amount, undoKey = null) {
   const key=crypto.randomUUID();
   saveToStorage({...effect,inputAmount:amount,targets:indices.map(index=>teams[index].id)},undefined,key);
   if (!sharedMode) showQuickUndo(indices.map(i=>teams[i].name),teams[indices[0]].score-lastScoreChange.scores[indices[0]]);
-  playSound(amount > 0 ? sounds.teamIncrease : sounds.teamDecrease,1,key);
+  if (window.frameElement) {
+    const chosenTeams = indices.map(i => teams[i]).filter(Boolean);
+    const targets = [];
+    chosenTeams.forEach((team, tIdx) => {
+      if (Array.isArray(team.members) && team.members.length > 0) {
+        team.members.forEach(m => targets.push({ id: m.id, name: m.name, avatarId: m.avatarId }));
+      } else {
+        targets.push({ id: team.id, name: team.name, avatarId: ((indices[tIdx] ?? tIdx) % 12) + 1 });
+      }
+    });
+    const reason = chosenTeams.length === 1
+      ? `${chosenTeams[0].name} 모둠 점수`
+      : `${chosenTeams.map(t => t.name).join(', ')} 모둠 점수`;
+    const fxItems = [{
+      type: amount > 0 ? 'positive' : 'negative',
+      delta: amount,
+      reason,
+      targets
+    }];
+    if (classDiff > 0) {
+      fxItems.push({ type: 'egg', delta: classDiff, eggsNow: count, playEggSound: false });
+    }
+    window.frameElement.dispatchEvent(new CustomEvent('wb7-local-score-fx', { detail: { items: fxItems } }));
+  } else {
+    playSound(amount > 0 ? sounds.teamIncrease : sounds.teamDecrease,1,key);
+  }
   presentScoreEffect(effect,key);
 }
 

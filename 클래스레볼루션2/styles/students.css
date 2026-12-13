@@ -1,11 +1,91 @@
 /* 학생 목록 · 자유형 자리배치 화면 — 16:9 고정 스테이지 & 원본 레퍼런스 충실 복원 */
 .students-shell {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
   padding: 0 14px;
   background: var(--bg-cream);
+}
+
+/* 황금알 나무 옵션 ON 시 우측 나무 기둥(132px) 공간 확보하여 학생카드·자리·하단툴바 가림 방지 */
+.students-shell.has-side-tree {
+  padding-right: 146px;
+}
+
+.students-shell.has-side-tree .students-floating-top {
+  right: calc(130px * var(--ui-scale, 1));
+}
+
+/* 학생목록 · 자리보기 우측 황금알 나무 오버레이 */
+.students-tree-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 32;
+  pointer-events: none;
+  overflow: hidden;
+}
+.students-tree-overlay[hidden] {
+  display: none !important;
+}
+.students-tree-overlay .growth-world {
+  background: transparent !important;
+  pointer-events: none !important;
+}
+.students-tree-overlay .growth-bg-layer,
+.students-tree-overlay .growth-sky-area {
+  display: none !important;
+}
+.students-tree-overlay .growth-tree-trunk,
+.students-tree-overlay .page-tree-groove,
+.students-tree-overlay .tree-climber-egg,
+.students-tree-overlay .goal-leaf-banner,
+.students-tree-overlay .side-tree-egg-btn,
+.students-tree-overlay .egg-popup-backdrop {
+  pointer-events: auto;
+}
+.students-tree-overlay .tree-climber-egg {
+  cursor: pointer;
+}
+.side-tree-egg-btn {
+  position: absolute;
+  right: 54px;
+  bottom: 12px;
+  z-index: 13;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 36px;
+  padding: 0 10px 0 8px;
+  border-radius: 99px;
+  background: rgba(68, 41, 18, 0.88);
+  border: 1.5px solid #f7c948;
+  color: #fff6d1;
+  font-size: 14px;
+  font-weight: 900;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
+  cursor: pointer;
+  transition: transform 0.12s, background 0.12s;
+}
+.side-tree-egg-btn:hover {
+  background: rgba(88, 53, 22, 0.96);
+  transform: translateY(-1px) scale(1.03);
+}
+.side-tree-egg-num {
+  font-variant-numeric: tabular-nums;
+}
+.side-tree-egg-plus {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffbf33;
+  color: #5c3704;
+  font-size: 14px;
+  font-weight: 900;
+  line-height: 1;
+  display: grid;
+  place-items: center;
 }
 
 /* 내부영역 최상단 좌·우 플로팅 패널 (별도 상단 바 제거, 빈 공간은 카드 영역으로 활용) */
@@ -1994,6 +2074,11 @@
 }
 .attend-btn:hover { background: rgba(74, 66, 53, 0.08); }
 .attend-btn.is-active { background: #d4f3e8; color: #196b52; }
+.attend-btn.tree-opt-btn.is-active {
+  background: #fff3bd;
+  color: #784b06;
+  box-shadow: inset 0 0 0 1.5px #e6b822;
+}
 
 .bottom-mini-stack {
   display: flex;
