@@ -1690,7 +1690,10 @@ function openFullSheetModal(asg, student, sub, activeItem, onUpdated) {
     `;
 
     backdrop.querySelector('.dialog-close').onclick = close;
-    backdrop.querySelector('[data-close]').onclick = close;
+    backdrop.querySelector('[data-close]').onclick = () => {
+      playSound('confirm');
+      close();
+    };
     backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
 
     const cvs = backdrop.querySelector('#fs-sheet-canvas');

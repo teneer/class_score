@@ -192,7 +192,6 @@ function renderPickerHub(root, filteredPool, remaining) {
 
   root.querySelector('#btn-reset-picked').onclick = async () => {
     await store.update((s) => { s.tools.pickedIds = []; });
-    playSound('confirm');
     showToast({ title: '뽑기 대상 목록을 초기화했습니다.' });
   };
 
@@ -367,7 +366,6 @@ function renderPickResult(root, filteredPool = [], remaining = []) {
   };
   root.querySelector('#btn-result-reset-picked').onclick = async () => {
     await store.update((s) => { s.tools.pickedIds = []; });
-    playSound('confirm');
     showToast({ title: '뽑기 대상 목록을 초기화했습니다.' });
   };
 }
@@ -1045,7 +1043,6 @@ function openRouletteEditModal(root, activeStudents) {
           }
         }
       });
-      playSound('confirm');
       close();
       renderPickerView(root);
     };
@@ -1610,7 +1607,6 @@ function renderLadderTool(root, state, activeStudents) {
     const freshPlayers = buildLadderPlayers(activeStudents);
     const freshResults = normalizeLadderResults(curState.tools.ladderResults, freshPlayers.length);
     ladderState = initLadder(freshPlayers, freshResults, curState.tools.ladderOrientation || 'horizontal');
-    playSound('confirm');
     renderPickerView(root);
   };
   const regenBtn = root.querySelector('#btn-ladder-regen');
@@ -1854,7 +1850,6 @@ function openLadderEditModal(root, activeStudents) {
       const freshPlayers = buildLadderPlayers(activeStudents);
       const freshResults = normalizeLadderResults(lines, freshPlayers.length);
       ladderState = initLadder(freshPlayers, freshResults, store.getState().tools.ladderOrientation || 'horizontal');
-      playSound('confirm');
       close();
       renderPickerView(root);
     };

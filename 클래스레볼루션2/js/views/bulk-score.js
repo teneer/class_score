@@ -588,8 +588,7 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
           const target = s.students.find((x) => x.id === st.id);
           if (target) target.trashed = true;
         });
-        playSound('confirm');
-        showToast({ title: `${st.name} 학생을 휴지통으로 옮겼습니다.` });
+          showToast({ title: `${st.name} 학생을 휴지통으로 옮겼습니다.` });
       };
     });
 
@@ -626,8 +625,7 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
         }
       });
       if (showConfirmToast) {
-        playSound('confirm');
-        showToast({ title: '학생 명단 변경사항을 저장했습니다!', tone: 'plus' });
+          showToast({ title: '학생 명단 변경사항을 저장했습니다!', tone: 'plus' });
       }
     };
 
@@ -722,8 +720,7 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
             }
           }
         });
-        playSound('confirm');
-        showToast({ title: `선택한 ${ids.length}명의 소속 모둠을 변경했습니다.`, tone: 'plus' });
+          showToast({ title: `선택한 ${ids.length}명의 소속 모둠을 변경했습니다.`, tone: 'plus' });
       };
     }
 
@@ -737,8 +734,7 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
             if (target) target.gender = g;
           }
         });
-        playSound('confirm');
-        showToast({ title: `선택한 ${ids.length}명의 성별을 ${g === 'M' ? '남자' : '여자'}로 변경했습니다.`, tone: 'plus' });
+          showToast({ title: `선택한 ${ids.length}명의 성별을 ${g === 'M' ? '남자' : '여자'}로 변경했습니다.`, tone: 'plus' });
       };
     });
 
@@ -752,8 +748,7 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
             if (target) target.absent = isAbs;
           }
         });
-        playSound('confirm');
-        showToast({ title: `선택한 ${ids.length}명을 ${isAbs ? '결석' : '출석'} 처리했습니다.`, tone: 'plus' });
+          showToast({ title: `선택한 ${ids.length}명을 ${isAbs ? '결석' : '출석'} 처리했습니다.`, tone: 'plus' });
       };
     });
 
@@ -783,8 +778,7 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
           }
         });
         selectedRosterIds.clear();
-        playSound('confirm');
-        showToast({ title: `${ids.length}명을 휴지통으로 이동했습니다.` });
+          showToast({ title: `${ids.length}명을 휴지통으로 이동했습니다.` });
       };
     }
 
@@ -862,7 +856,6 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
         }
       });
       showPasteDrawer = false;
-      playSound('confirm');
       showToast({ title: '명단 일괄 등록이 완료되었습니다!', tone: 'plus' });
     };
 
@@ -886,8 +879,7 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
             }
           }
         });
-        playSound('confirm');
-      };
+        };
     });
 
     root.querySelectorAll('[data-purge-st]').forEach((b) => {
@@ -896,8 +888,7 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
         await store.update((s) => {
           s.students = s.students.filter((x) => x.id !== b.dataset.purgeSt);
         });
-        playSound('confirm');
-      };
+        };
     });
   }
 
@@ -934,7 +925,6 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
           st.loginEnabled = true;
         });
       });
-      playSound('confirm');
       showToast({ title: '번호별 계정을 일괄 생성했습니다.', tone: 'plus' });
     };
 
@@ -945,7 +935,6 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
           st.loginPw = String(1000 + Math.floor(Math.random() * 9000));
         });
       });
-      playSound('confirm');
       showToast({ title: '4자리 랜덤 비밀번호를 생성했습니다.', tone: 'plus' });
     };
 
@@ -953,7 +942,6 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
       await store.update((s) => {
         s.students.filter((x) => !x.trashed).forEach((st) => { st.loginEnabled = true; });
       });
-      playSound('confirm');
       showToast({ title: '전체 학생 로그인을 허용했습니다.', tone: 'plus' });
     };
 
@@ -962,7 +950,6 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
       await store.update((s) => {
         s.students.filter((x) => !x.trashed).forEach((st) => { st.loginEnabled = false; });
       });
-      playSound('confirm');
       showToast({ title: '전체 학생 로그인을 차단했습니다.' });
     };
 
@@ -995,7 +982,6 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
           }
         }
       });
-      playSound('confirm');
       showToast({ title: '학생 계정 설정을 일괄 저장했습니다!', tone: 'plus' });
     };
   }
@@ -1011,8 +997,7 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
           if (!s.wbScoreboard) s.wbScoreboard = {};
           s.wbScoreboard.baseGroupMode = grpModeSel.value === 'avg' ? 'avg' : 'sum';
         });
-        playSound('confirm');
-      };
+        };
     }
 
     root.querySelectorAll('[data-adj-row]').forEach((tr) => {
@@ -1073,8 +1058,7 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
       });
 
       if (changedScore > 0 || metaChanged) {
-        playSound('confirm');
-        showToast({ title: '점수 · 모둠 보너스 · 코인 변경사항을 일괄 저장했습니다!', tone: 'plus' });
+          showToast({ title: '점수 · 모둠 보너스 · 코인 변경사항을 일괄 저장했습니다!', tone: 'plus' });
       } else {
         showToast({ title: '변경된 항목이 없습니다.' });
       }
@@ -1107,8 +1091,7 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
         if (!confirm('이 점수 기록을 되돌릴까요? 학생 점수와 별길/황금알이 함께 복구됩니다.')) return;
         const res = await undoHistoryEntry(btn.dataset.undoId);
         if (res?.ok) {
-          playSound('confirm');
-          showToast({ title: res.message, tone: 'plus' });
+              showToast({ title: res.message, tone: 'plus' });
         }
       };
     });
@@ -1119,13 +1102,11 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
     root.querySelector('#btn-panel-reset-students').onclick = async () => {
       if (!confirm('전체 학생의 개인 점수를 0점으로 초기화할까요?')) return;
       await resetScores({ scope: 'all-students' });
-      playSound('confirm');
       showToast({ title: '전체 학생 개인 점수를 초기화했습니다.' });
     };
     root.querySelector('#btn-panel-reset-all').onclick = async () => {
       if (!confirm('정말로 개인 점수와 학급 황금알·별길을 모두 0으로 초기화할까요?')) return;
       await resetScores({ scope: 'all-with-eggs' });
-      playSound('confirm');
       showToast({ title: '학급 전체 점수와 황금알을 초기화했습니다.' });
     };
   }

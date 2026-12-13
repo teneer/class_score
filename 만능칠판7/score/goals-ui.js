@@ -1,4 +1,4 @@
-import {mountGoalTable} from './goal-table.js?v=goal-index-tabs-1';
+import {mountGoalTable} from './goal-table.js?v=goal-index-tabs-2';
 import {celebrationSections,createGoalCelebrationQueue,mountGoalCelebration} from './goal-celebration.js?v=device-audio-1';
 
 const $ = id => document.getElementById(id);

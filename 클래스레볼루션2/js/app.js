@@ -105,7 +105,6 @@ function triggerBackupDownload() {
   a.download = `class123-backup-${stamp}.json`;
   a.click();
   URL.revokeObjectURL(a.href);
-  playSound('confirm');
   showToast({ title: 'JSON 백업 파일을 다운로드했습니다.', tone: 'plus' });
 }
 
@@ -241,7 +240,6 @@ async function bootstrap() {
   document.getElementById('btn-sound').onclick = async () => {
     const next = !(store.getState().classInfo.soundEnabled !== false);
     await store.update((s) => { s.classInfo.soundEnabled = next; });
-    if (next) playSound('confirm');
     showToast({ title: next ? '🔊 효과음을 켰습니다.' : '🔇 효과음을 껐습니다.' });
   };
 
@@ -294,7 +292,6 @@ async function bootstrap() {
   document.getElementById('btn-reset-demo').onclick = async () => {
     if (!confirm('현재 데이터를 모두 지우고 기본 샘플 학급 데이터로 되돌릴까요?')) return;
     await store.resetToDemo();
-    playSound('confirm');
     showToast({ title: '기본 샘플 데이터로 초기화했습니다.' });
     closeSettingsDialog();
   };
@@ -314,7 +311,6 @@ async function bootstrap() {
       s.classInfo.starsPerEgg = Math.max(5, Math.min(30, Number(fd.get('starsPerEgg')) || 10));
       s.classInfo.soundEnabled = fd.get('soundEnabled') === 'true';
     });
-    playSound('confirm');
     closeSettingsDialog();
     showToast({ title: '학급 설정을 저장했습니다.', tone: 'plus' });
   };

@@ -238,7 +238,7 @@ export function renderCyberView(container) {
     const next = !cr.globalAllowed;
     await store.update((s) => { s.cyberRoom.globalAllowed = next; });
     await syncCyberToCloud();
-    playSound(next ? 'confirm' : 'cardFlip');
+    playSound('cardFlip');
     showToast({ title: next ? '학급 전체 사이버지식정보방 접속을 허용했습니다!' : '학급 전체 사이버지식정보방을 잠갔습니다.', tone: next ? 'plus' : 'minus' });
   };
 
@@ -350,7 +350,7 @@ export function renderCyberView(container) {
       if (!st) return;
       const next = isStudentCyberAllowed(cr, st) ? 'block' : 'allow';
       await applyCyberActionToStudents([sid], next);
-      playSound(next === 'allow' ? 'confirm' : 'cardFlip');
+      playSound('cardFlip');
     };
   });
 
@@ -367,7 +367,6 @@ export function renderCyberView(container) {
   container.querySelector('#btn-cy-allow').onclick = async () => {
     const ids = getTargets(); if (!ids) return;
     await applyCyberActionToStudents(ids, 'allow');
-    playSound('confirm');
     showToast({ title: `${ids.length}명의 사이버지식정보방 접속을 허용했습니다!`, tone: 'plus' });
   };
   container.querySelector('#btn-cy-block').onclick = async () => {
@@ -400,7 +399,6 @@ export function renderCyberView(container) {
     const ids = getTargets(); if (!ids) return;
     const amt = getAmt();
     await applyCyberActionToStudents(ids, 'setCoin', amt);
-    playSound('confirm');
     showToast({ title: `${ids.length}명의 보유 코인을 🪙 ${amt}코인으로 설정했습니다.`, tone: 'plus' });
   };
   container.querySelector('#btn-cy-exchange').onclick = () => {
@@ -555,7 +553,6 @@ function openSiteEditorModal(existing, onSaved) {
       else s.cyberRoom.sites.unshift(payload);
     });
     await syncCyberToCloud();
-    playSound('confirm');
     showToast({ title: existing ? '사이트 정보를 수정했습니다!' : '새 사이트를 등록했습니다!', tone: 'plus' });
     close();
     if (typeof onSaved === 'function') onSaved();
@@ -621,7 +618,6 @@ function openBulkPolicyModal(onSaved) {
       }
     });
     await syncCyberToCloud();
-    playSound('confirm');
     showToast({ title: `전체 사이트 요금(입장 ${entryCost} / 분당 ${coinPerMin} / ${timeLimitMin > 0 ? `${timeLimitMin}분` : '무제한'})을 일괄 적용했습니다!`, tone: 'plus' });
     close();
     if (typeof onSaved === 'function') onSaved();

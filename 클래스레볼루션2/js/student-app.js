@@ -732,6 +732,7 @@ function renderDashboard(me) {
   const dismissBtn = appEl.querySelector('#btn-dismiss-cy-alert');
   if (dismissBtn) {
     dismissBtn.onclick = () => {
+      playSound('confirm');
       cyberTerminateMsg = '';
       renderDashboard(me);
     };

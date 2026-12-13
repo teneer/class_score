@@ -906,6 +906,7 @@ function openGoalsModal() {
     const okBtn = backdrop.querySelector('#btn-goal-toast-ok');
     if (okBtn) {
       okBtn.onclick = () => {
+        playSound('confirm');
         savedMessage = '';
         renderModal();
       };
@@ -948,7 +949,6 @@ function openGoalsModal() {
           list.sort((a, b) => a.targetEggs - b.targetEggs);
           s.growth.goals = list.slice(0, 10);
         });
-        playSound('confirm');
         editingId = null;
         savedMessage = targetId === 'NEW' ? '목표 추가완료!' : '목표 수정완료!';
         renderModal();

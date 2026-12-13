@@ -191,7 +191,7 @@ export function mountGoalTable({submit,teamList,classScore,modalState,confirmSav
   }
   $('goal-action-form').onsubmit=event=>{
     event.preventDefault();
-    if(action?.())closeAction();
+    if(action?.()){confirmSave();closeAction();}
   };
   $('goal-action-close').onclick=$('goal-action-cancel').onclick=closeAction;
   dialog.addEventListener('cancel',event=>{event.preventDefault();closeAction();});
@@ -469,7 +469,7 @@ export function mountGoalTable({submit,teamList,classScore,modalState,confirmSav
     }
     save.disabled=true;editError.textContent='';
     try {
-      if(await submit({kind:'score-goals',base,goals})) {confirmSave();close();}
+      if(await submit({kind:'score-goals',base,goals})) {close();}
       else editError.textContent='다른 기기에서 목표가 변경되었습니다. 창을 다시 열어 변경 사항을 확인해 주세요.';
     } finally {save.disabled=false;}
   };

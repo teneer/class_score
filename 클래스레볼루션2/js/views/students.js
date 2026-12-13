@@ -1499,7 +1499,7 @@ function bindStudentsEvents(root, state, activeStudents) {
   if (zoomResetBtn) {
     zoomResetBtn.onclick = () => {
       applyUserZoomLive(root, viewKind, 1, { immediateSave: true });
-      playSound('confirm');
+      
     };
   }
   bindZoomInteractions(root, viewKind);
@@ -1513,7 +1513,7 @@ function bindStudentsEvents(root, state, activeStudents) {
           const st = s.students.find((x) => x.id === id);
           if (st) st.absent = !st.absent;
         });
-        playSound('confirm');
+        
         return;
       }
       if (selectedIds.has(id)) selectedIds.delete(id);
@@ -1617,7 +1617,7 @@ function bindStudentsEvents(root, state, activeStudents) {
       await store.update((s) => {
         s.uiPrefs.showTreeOnStudents = !(s.uiPrefs.showTreeOnStudents !== false);
       });
-      playSound('confirm');
+      
     };
   }
 }
@@ -1731,7 +1731,7 @@ function bindSeatingEvents(root, state, activeStudents) {
           g.labelSide = g.labelSide === 'top' ? 'bottom' : 'top';
         }
       });
-      playSound('confirm');
+      
     };
   });
 
@@ -1773,7 +1773,7 @@ function bindSeatingEvents(root, state, activeStudents) {
             const st = s.students.find((x) => x.id === stId);
             if (st) st.absent = !st.absent;
           });
-          playSound('confirm');
+          
           return;
         }
         if (selectedIds.has(stId)) selectedIds.delete(stId);
@@ -1797,7 +1797,7 @@ function bindSeatingEvents(root, state, activeStudents) {
             st.seatIndex = 0;
           }
         });
-        playSound('confirm');
+        
       };
     });
 
@@ -1886,7 +1886,7 @@ function bindSeatingEvents(root, state, activeStudents) {
           g.cols = m.cols;
           g.rows = m.rows;
         });
-        playSound('confirm');
+        
       };
     });
     root.querySelectorAll('[data-restore-slots]').forEach((btn) => {
@@ -1898,7 +1898,7 @@ function bindSeatingEvents(root, state, activeStudents) {
           const g = s.groups.find((x) => x.id === gid);
           if (g) g.disabledSlots = [];
         });
-        playSound('confirm');
+        
       };
     });
 
@@ -1939,7 +1939,7 @@ function bindSeatingEvents(root, state, activeStudents) {
         const srcId = swapSourceStudentId;
         swapSourceStudentId = null;
         await placeOrInsertStudentAtSlot(srcId, targetGid, targetIdx, true);
-        playSound('confirm');
+        
       };
     });
 
@@ -2022,7 +2022,7 @@ function bindSeatingEvents(root, state, activeStudents) {
             }
           }
         });
-        playSound('confirm');
+        
       };
     }
   }
@@ -2065,7 +2065,7 @@ function bindSeatingEvents(root, state, activeStudents) {
       seatingFlipping = true;
       seatingFlipTargetRoot = root;
       swapSourceStudentId = null;
-      playSound('confirm');
+      
 
       const canvasEl = root.querySelector('#seating-canvas');
       const stageW = canvasEl ? canvasEl.offsetWidth : 1506;
@@ -2753,7 +2753,7 @@ function startGroupDrag(ev, groupId, canvas, baseBoxes) {
         }
       });
     });
-    playSound('confirm');
+    
   };
 
   window.addEventListener('pointermove', onMove);
@@ -2962,7 +2962,7 @@ function startStudentSeatDrag(ev, slotEl, canvas, baseBoxes) {
         const firstId = swapSourceStudentId;
         swapSourceStudentId = null;
         await swapTwoStudentSeats(firstId, studentId);
-        playSound('confirm');
+        
       }
       return;
     }
@@ -2992,7 +2992,7 @@ function startStudentSeatDrag(ev, slotEl, canvas, baseBoxes) {
       });
       editSelectType = null;
       editSelectedIds.clear();
-      playSound('confirm');
+      
       return;
     }
 
@@ -3004,7 +3004,7 @@ function startStudentSeatDrag(ev, slotEl, canvas, baseBoxes) {
       } else {
         await placeOrInsertStudentAtSlot(studentId, hoveredGroupId, hoveredExactSlot, hoveredIsEmptyCell);
       }
-      playSound('confirm');
+      
     }
   };
 
@@ -3244,7 +3244,7 @@ function startGroupResize(ev, groupId, dir, handleEl, canvas, baseBoxes) {
       nextY: curY,
       preferAxis: (hasE || hasW) && !(hasS || hasN) ? 'x' : (hasS || hasN) && !(hasE || hasW) ? 'y' : 'auto',
     });
-    playSound('confirm');
+    
   };
 
   window.addEventListener('pointermove', onMove);
@@ -3398,7 +3398,7 @@ function openPlaceStudentModal(targetGroupId, newGroupCoords) {
         }
       }
     });
-    playSound('confirm');
+    
     close();
   };
 
@@ -3412,7 +3412,7 @@ function openPlaceStudentModal(targetGroupId, newGroupCoords) {
         await createGroupAndMaybePlace(stId);
       } else {
         await placeOrInsertStudentAtSlot(stId, targetGroupId, 0, false);
-        playSound('confirm');
+        
         close();
       }
     };
@@ -3608,7 +3608,7 @@ export function openStudentEditModal(studentId = null, defaultGroupId = null, on
         });
       }
     });
-    playSound('confirm');
+    
     close();
     onSaved?.();
   };
@@ -3745,7 +3745,7 @@ export function openRosterManagerModal() {
           st.loginEnabled = true;
         });
       });
-      playSound('confirm');
+      
       showToast({ title: '번호별 접속 계정을 일괄 생성했습니다.', tone: 'plus' });
       renderModal();
     };
@@ -3757,7 +3757,7 @@ export function openRosterManagerModal() {
           st.loginPw = String(1000 + Math.floor(Math.random() * 9000));
         });
       });
-      playSound('confirm');
+      
       showToast({ title: '4자리 랜덤 비밀번호를 생성했습니다.', tone: 'plus' });
       renderModal();
     };
@@ -3802,7 +3802,7 @@ export function openRosterManagerModal() {
           }
         }
       });
-      playSound('confirm');
+      
       showToast({ title: '학생 접속 계정이 저장되었습니다!', tone: 'plus' });
       renderModal();
     };
@@ -3891,7 +3891,7 @@ export function openRosterManagerModal() {
         }
       });
 
-      playSound('confirm');
+      
       showToast({ title: '명단 등록이 완료되었습니다!', tone: 'plus' });
       close();
     };
@@ -3914,7 +3914,7 @@ export function openRosterManagerModal() {
             }
           }
         });
-        playSound('confirm');
+        
         renderModal();
       };
     });
@@ -3983,7 +3983,7 @@ function openResetScoreModal() {
     if (!confirm(`선택한 ${selCount}명의 개인 점수를 0으로 초기화할까요?`)) return;
     await resetScores({ scope: 'selected', studentIds: Array.from(selectedIds) });
     selectedIds.clear();
-    playSound('confirm');
+    
     showToast({ title: '선택 학생 점수를 초기화했습니다.' });
     close();
   };
@@ -3991,7 +3991,7 @@ function openResetScoreModal() {
   backdrop.querySelector('#rst-all-students').onclick = async () => {
     if (!confirm('전체 학생의 개인 점수를 모두 0으로 초기화할까요? (황금알은 유지됩니다)')) return;
     await resetScores({ scope: 'all-students' });
-    playSound('confirm');
+    
     showToast({ title: '전체 학생 개인 점수를 초기화했습니다.' });
     close();
   };
@@ -3999,7 +3999,7 @@ function openResetScoreModal() {
   backdrop.querySelector('#rst-all-with-eggs').onclick = async () => {
     if (!confirm('정말로 개인 점수와 학급 황금알·별길을 모두 초기화할까요?')) return;
     await resetScores({ scope: 'all-with-eggs' });
-    playSound('confirm');
+    
     showToast({ title: '학급 전체 점수와 황금알을 초기화했습니다.' });
     close();
   };

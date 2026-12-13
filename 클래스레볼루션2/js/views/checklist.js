@@ -22,7 +22,7 @@ export async function toggleSelfCheckValue(checkId, studentId) {
     } else {
       const next = !Boolean(sc.entries[studentId]);
       sc.entries[studentId] = next;
-      soundKey = next ? 'confirm' : 'cardFlip';
+      soundKey = next ? 'pickResult' : 'cardFlip';
     }
 
     const linkedId = sc.linkedChecklistItemId || sc.linkedChecklistId;
@@ -476,7 +476,6 @@ function bindChecklistEvents(root, students, activeItems, entries) {
       const ids = Array.from(pickedStudentIds);
       if (ids.length === 0) return;
       await applyCyberActionToStudents(ids, 'allow');
-      playSound('confirm');
       showToast({ title: `체크표 선택 학생 ${ids.length}명의 사이버지식정보방 접속을 허용했습니다!`, tone: 'plus' });
     };
   }
@@ -635,7 +634,6 @@ function openChecklistItemModal(itemId = null) {
         });
       }
     });
-    playSound('confirm');
     close();
   };
 }
@@ -1113,7 +1111,6 @@ function openSelfCheckModal(existing, onSaved) {
 
       activeSelfCheckId = id;
       await syncSelfChecksToCloud();
-      playSound('confirm');
       showToast({ title: existing ? '셀프 체크표를 수정했습니다!' : '새 셀프 체크표를 만들었습니다!', tone: 'plus' });
       close();
       if (typeof onSaved === 'function') onSaved();
