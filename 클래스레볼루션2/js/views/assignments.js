@@ -1,6 +1,6 @@
 // 교사용 과제 관리 모듈 (워크시트 배경지·도구제한 · 배경지/답변 분리 실시간 합성 · 문항별 영역 크롭 일괄 채점 · 외부 AI CSV 퀴즈/실시간 퀴즈 · 서버/구글드라이브 연결 설정)
 
-import { store, uid, todayIso } from '../store.js';
+import { store, uid, todayIso, inferIsUserModified } from '../store.js';
 import { playSound } from '../audio.js';
 import { applyStudentScoreBatch } from '../score-engine.js';
 import { presentOutcome, showToast, escapeHtml, escapeAttr } from '../effects.js';
@@ -51,14 +51,95 @@ let regionRefStudentId = '';
 let viewerPageIndex = 0;
 let wbSendSelectedIds = new Set();
 
-/** 과제 대상 학생 목록 반환 (전체 또는 일부 선택) */
+/** 학생 객체에서 과제 배당 보존용 최소 프로필 스냅샷 추출 */
+function toAssignedRosterEntry(st, fallbackIdx = 0) {
+  return {
+    id: st.id,
+    number: Number(st.number) || (fallbackIdx + 1),
+    name: String(st.name || '학생'),
+    gender: st.gender === 'M' ? 'M' : 'F',
+    avatarId: Number(st.avatarId) || 1,
+    groupId: st.groupId || null,
+  };
+}
+
+/**
+ * 과제 대상 학생 목록 반환
+ * - 출제 시점에 고정된 targetStudentIds 기준으로 반환하여 이후 학급 명단이 바뀌어도 변경 전 학생에게만 유지
+ * - 명단에서 휴지통으로 갔거나 영구 삭제/전체 교체된 학생도 교사가 과제에서 수동 삭제하기 전까지는 assignedRoster 스냅샷으로 배당 유지
+ */
 function getTargetStudentsForAssignment(state, asg) {
-  const all = (state.students || []).filter((s) => !s.trashed).sort((a, b) => a.number - b.number);
-  if (Array.isArray(asg?.targetStudentIds) && asg.targetStudentIds.length > 0) {
-    const set = new Set(asg.targetStudentIds);
-    return all.filter((s) => set.has(s.id));
+  const allStudents = Array.isArray(state?.students) ? state.students : [];
+  if (Array.isArray(asg?.targetStudentIds)) {
+    const byId = new Map(allStudents.map((s) => [s.id, s]));
+    const snapById = new Map(
+      (Array.isArray(asg.assignedRoster) ? asg.assignedRoster : []).map((r) => [r.id, r])
+    );
+    const resolved = asg.targetStudentIds.map((sid, idx) => {
+      const live = byId.get(sid);
+      if (live) {
+        return {
+          ...live,
+          _rosterStatus: live.trashed ? 'trashed' : 'active',
+        };
+      }
+      const snap = snapById.get(sid) || {
+        id: sid,
+        number: idx + 1,
+        name: '삭제된 학생',
+        gender: 'F',
+        avatarId: 1,
+        groupId: null,
+      };
+      return {
+        ...snap,
+        score: 0,
+        positive: 0,
+        negative: 0,
+        absent: false,
+        trashed: true,
+        _rosterStatus: 'deleted',
+      };
+    });
+    return resolved.sort((a, b) => (Number(a.number) || 9999) - (Number(b.number) || 9999));
   }
-  return all;
+  return allStudents
+    .filter((s) => !s.trashed)
+    .sort((a, b) => a.number - b.number)
+    .map((s) => ({ ...s, _rosterStatus: 'active' }));
+}
+
+/** 특정 과제에서 지정 학생(특히 명단 삭제/휴지통 학생)을 교사가 수동으로 배당 제외 */
+async function manualRemoveStudentFromAssignment(assignmentId, student, onRemoved) {
+  if (!assignmentId || !student?.id) return;
+  const statusNote = student._rosterStatus === 'deleted'
+    ? ' (현재 학급 명단에서 삭제된 학생)'
+    : student._rosterStatus === 'trashed'
+      ? ' (현재 휴지통에 있는 학생)'
+      : '';
+  if (!confirm(`'${student.number}번 ${student.name}'${statusNote} 학생을 이 과제의 배당 대상에서 수동 삭제할까요?`)) {
+    return;
+  }
+  await store.update((s) => {
+    const target = (s.assignments || []).find((a) => a.id === assignmentId);
+    if (!target) return;
+    if (Array.isArray(target.targetStudentIds)) {
+      target.targetStudentIds = target.targetStudentIds.filter((id) => id !== student.id);
+    } else {
+      target.targetStudentIds = (s.students || [])
+        .filter((st) => !st.trashed && st.id !== student.id)
+        .map((st) => st.id);
+    }
+    if (Array.isArray(target.assignedRoster)) {
+      target.assignedRoster = target.assignedRoster.filter((r) => r.id !== student.id);
+    }
+    target.targetLocked = true;
+  });
+  wbSendSelectedIds.delete(student.id);
+  if (selectedStudentId === student.id) selectedStudentId = null;
+  await syncIfConnected();
+  showToast({ title: `${student.name} 학생을 과제 배당에서 제외했습니다.`, tone: 'plus' });
+  if (typeof onRemoved === 'function') onRemoved();
 }
 
 /** 교사 상태 변경 시 클라우드 연결되어 있으면 자동 동기화 */
@@ -108,6 +189,7 @@ export function renderAssignmentsView(container) {
 function renderAssignmentsDashboard(container) {
   const state = store.getState();
   const activeStudents = state.students.filter((s) => !s.trashed);
+  const activeIdSet = new Set(activeStudents.map((s) => s.id));
   const allAssignments = [...(state.assignments || [])].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   const submissions = state.submissions || {};
 
@@ -164,7 +246,8 @@ function renderAssignmentsDashboard(container) {
               const submittedCnt = targetStudents.filter((s) => Boolean(subMap[s.id])).length;
               const gradedCnt = targetStudents.filter((s) => subMap[s.id]?.status === 'graded').length;
               const totalCnt = targetStudents.length;
-              const isPartial = Array.isArray(a.targetStudentIds) && a.targetStudentIds.length > 0;
+              const retainedRemovedCnt = targetStudents.filter((s) => s._rosterStatus !== 'active').length;
+              const differsFromCurrentRoster = totalCnt !== activeStudents.length || targetStudents.some((s) => !activeIdSet.has(s.id));
               const pct = totalCnt > 0 ? Math.round((submittedCnt / totalCnt) * 100) : 0;
               const kindLabel = a.kind === 'worksheet' ? '📝 워크시트' : a.kind === 'quiz' ? (a.quizMode === 'live' ? '⚡ 실시간 퀴즈' : '⚡ 퀴즈과제') : '📎 일반과제';
               return `
@@ -172,7 +255,8 @@ function renderAssignmentsDashboard(container) {
                   <div class="asg-card-head">
                     <span class="asg-kind-badge is-${a.kind}">${kindLabel}</span>
                     ${a.subject ? `<span class="asg-subj-tag">${escapeHtml(a.subject)}</span>` : ''}
-                    ${isPartial ? `<span class="asg-subj-tag" style="background:#fff3cd;color:#8a5d00;">일부 ${totalCnt}명</span>` : ''}
+                    ${differsFromCurrentRoster ? `<span class="asg-subj-tag" style="background:#fff3cd;color:#8a5d00;">지정 ${totalCnt}명</span>` : `<span class="asg-subj-tag" style="background:#eef5ff;color:#1b62ba;">배당 ${totalCnt}명 고정</span>`}
+                    ${retainedRemovedCnt > 0 ? `<span class="asg-subj-tag" style="background:#fde8ec;color:#b4233c;" title="명단에서 삭제/제외되었으나 수동 삭제 전까지 배당 유지 중인 학생">이전명단 ${retainedRemovedCnt}명 유지</span>` : ''}
                     ${a.closed ? `<span class="asg-closed-tag">마감</span>` : ''}
                   </div>
                   <h3 class="asg-card-title">${escapeHtml(a.title)}</h3>
@@ -275,10 +359,39 @@ function openAssignmentEditorModal(existing, onSaved) {
   let quizQuestions = Array.isArray(existing?.quiz?.questions) ? structuredClone(existing.quiz.questions) : [];
   let quizMode = existing?.quizMode || 'self'; // 'self' | 'live'
   let showExplainImmediately = existing?.quiz?.showExplainImmediately !== false;
-  let targetMode = Array.isArray(existing?.targetStudentIds) && existing.targetStudentIds.length > 0 ? 'partial' : 'all';
-  let targetSelected = new Set(Array.isArray(existing?.targetStudentIds) ? existing.targetStudentIds : []);
   const allActiveStudents = state.students.filter((s) => !s.trashed).sort((a, b) => a.number - b.number);
+  const allActiveIdSet = new Set(allActiveStudents.map((s) => s.id));
   const allGroups = [...(state.groups || [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+
+  // 새 과제는 출제 시점의 활성 명단 전체를 기본 선택(고정), 수정 시에는 기존 고정된 targetStudentIds(삭제된 학생 포함) 그대로 복원
+  const initialIds = existing?.id
+    ? (Array.isArray(existing.targetStudentIds) ? existing.targetStudentIds : allActiveStudents.map((s) => s.id))
+    : allActiveStudents.map((s) => s.id);
+  let targetSelected = new Set(initialIds);
+
+  // 기존 과제에 배당되어 있었으나 현재 활성 명단에서 제외(휴지통/영구삭제/명단교체)된 학생 목록 추출
+  const allStudentsById = new Map((state.students || []).map((s) => [s.id, s]));
+  const prevSnapById = new Map(
+    (Array.isArray(existing?.assignedRoster) ? existing.assignedRoster : []).map((r) => [r.id, r])
+  );
+  const retainedRemovedStudents = initialIds
+    .filter((sid) => !allActiveIdSet.has(sid))
+    .map((sid, idx) => {
+      const live = allStudentsById.get(sid);
+      if (live) {
+        return { ...toAssignedRosterEntry(live, idx), _rosterStatus: 'trashed' };
+      }
+      const snap = prevSnapById.get(sid) || {
+        id: sid,
+        number: idx + 1,
+        name: '삭제된 학생',
+        gender: 'F',
+        avatarId: 1,
+        groupId: null,
+      };
+      return { ...snap, _rosterStatus: 'deleted' };
+    });
+  let showTargetPicker = Boolean(existing?.id) || retainedRemovedStudents.length > 0;
 
   const renderModal = () => {
     backdrop.innerHTML = `
@@ -330,23 +443,44 @@ function openAssignmentEditorModal(existing, onSaved) {
 
           <div class="asg-subpanel">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-              <h4 style="margin:0;">🎯 배포 대상 학생</h4>
-              <div style="display:flex;gap:6px;">
-                <button type="button" class="asg-chip ${targetMode === 'all' ? 'is-active' : ''}" data-tmode="all">학급 전체 (${allActiveStudents.length}명)</button>
-                <button type="button" class="asg-chip ${targetMode === 'partial' ? 'is-active' : ''}" data-tmode="partial">일부 학생 선택 (${targetSelected.size}명)</button>
+              <div>
+                <h4 style="margin:0;">🎯 지정 대상 학생 (${targetSelected.size}명 배당 고정)</h4>
+                <p class="asg-hint" style="margin:3px 0 0;">출제 후 학급 명단이 바뀌어도 현재 지정된 학생에게만 배당되며, 삭제된 학생도 수동 해제 전까지 유지됩니다.</p>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="asg-chip ${allActiveStudents.length > 0 && allActiveStudents.every((s) => targetSelected.has(s.id)) && targetSelected.size === allActiveStudents.length ? 'is-active' : ''}" id="btn-asg-sel-cur-all">현재 명단 전체 (${allActiveStudents.length}명)</button>
+                <button type="button" class="asg-chip ${showTargetPicker ? 'is-active' : ''}" id="btn-asg-toggle-picker">${showTargetPicker ? '지정학생 목록 접기' : '지정학생 개별 수정'}</button>
               </div>
             </div>
-            ${targetMode === 'partial' ? `
-              <div style="display:flex;gap:5px;flex-wrap:wrap;margin:8px 0 6px;">
+            ${showTargetPicker ? `
+              <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin:8px 0 6px;">
+                <button type="button" class="asg-mini-btn" id="btn-asg-add-cur-all">+ 현재 명단 모두 포함</button>
+                <button type="button" class="asg-mini-btn" id="btn-asg-clear-cur-all">현재 명단 모두 해제</button>
                 ${allGroups.map((g) => `<button type="button" class="asg-mini-btn" data-tgrp="${g.id}">${escapeHtml(g.name)}</button>`).join('')}
               </div>
-              <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:5px;max-height:110px;overflow-y:auto;">
+              <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:5px;max-height:126px;overflow-y:auto;">
                 ${allActiveStudents.map((st) => `
-                  <label style="display:flex;align-items:center;gap:4px;font-size:12px;font-weight:700;padding:4px 6px;border-radius:6px;background:${targetSelected.has(st.id) ? '#fff3b0' : '#fff'};border:1px solid #e0dacb;cursor:pointer;">
+                  <label style="display:flex;align-items:center;gap:5px;font-size:12px;font-weight:700;padding:5px 7px;border-radius:6px;background:${targetSelected.has(st.id) ? '#fff3b0' : '#fff'};border:1px solid #e0dacb;cursor:pointer;">
                     <input type="checkbox" data-tst="${st.id}" ${targetSelected.has(st.id) ? 'checked' : ''}>
-                    <span>${st.number} ${escapeHtml(st.name)}</span>
+                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${st.number}. ${escapeHtml(st.name)}</span>
                   </label>
                 `).join('')}
+              </div>
+            ` : ''}
+            ${retainedRemovedStudents.length > 0 ? `
+              <div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#fff6f7;border:1px solid #f3c4cd;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+                  <strong style="font-size:12px;color:#a8223b;">📌 명단 변경·삭제 후에도 배당 유지 중인 이전 학생 (${retainedRemovedStudents.filter((r) => targetSelected.has(r.id)).length} / ${retainedRemovedStudents.length}명)</strong>
+                  <button type="button" class="asg-mini-btn is-danger" id="btn-asg-purge-removed">삭제된 학생 일괄 배당 제외</button>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  ${retainedRemovedStudents.map((st) => `
+                    <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:700;padding:4px 8px;border-radius:6px;background:${targetSelected.has(st.id) ? '#ffe4e9' : '#f5f5f5'};border:1px solid ${targetSelected.has(st.id) ? '#eb99a8' : '#dcdcdc'};cursor:pointer;">
+                      <input type="checkbox" data-tst-removed="${st.id}" ${targetSelected.has(st.id) ? 'checked' : ''}>
+                      <span>${st.number}번 ${escapeHtml(st.name)} <small style="color:#a8223b;">(${st._rosterStatus === 'trashed' ? '휴지통' : '명단삭제'})</small></span>
+                    </label>
+                  `).join('')}
+                </div>
               </div>
             ` : ''}
           </div>
@@ -473,24 +607,65 @@ function openAssignmentEditorModal(existing, onSaved) {
       b.onclick = () => { keepFormValues(); kind = b.dataset.kind; renderModal(); };
     });
 
-    backdrop.querySelectorAll('[data-tmode]').forEach((b) => {
-      b.onclick = () => { keepFormValues(); targetMode = b.dataset.tmode; renderModal(); };
-    });
+    const selCurAllBtn = backdrop.querySelector('#btn-asg-sel-cur-all');
+    if (selCurAllBtn) {
+      selCurAllBtn.onclick = () => {
+        keepFormValues();
+        const keptRemoved = retainedRemovedStudents.filter((r) => targetSelected.has(r.id)).map((r) => r.id);
+        targetSelected = new Set([...allActiveStudents.map((s) => s.id), ...keptRemoved]);
+        renderModal();
+      };
+    }
+    const togglePickerBtn = backdrop.querySelector('#btn-asg-toggle-picker');
+    if (togglePickerBtn) {
+      togglePickerBtn.onclick = () => {
+        keepFormValues();
+        showTargetPicker = !showTargetPicker;
+        renderModal();
+      };
+    }
+    const addCurAllBtn = backdrop.querySelector('#btn-asg-add-cur-all');
+    if (addCurAllBtn) {
+      addCurAllBtn.onclick = () => {
+        keepFormValues();
+        allActiveStudents.forEach((s) => targetSelected.add(s.id));
+        renderModal();
+      };
+    }
+    const clearCurAllBtn = backdrop.querySelector('#btn-asg-clear-cur-all');
+    if (clearCurAllBtn) {
+      clearCurAllBtn.onclick = () => {
+        keepFormValues();
+        allActiveStudents.forEach((s) => targetSelected.delete(s.id));
+        renderModal();
+      };
+    }
+    const purgeRemovedBtn = backdrop.querySelector('#btn-asg-purge-removed');
+    if (purgeRemovedBtn) {
+      purgeRemovedBtn.onclick = () => {
+        keepFormValues();
+        retainedRemovedStudents.forEach((r) => targetSelected.delete(r.id));
+        renderModal();
+      };
+    }
     backdrop.querySelectorAll('[data-tgrp]').forEach((b) => {
       b.onclick = () => {
         const gid = b.dataset.tgrp;
         const members = allActiveStudents.filter((s) => s.groupId === gid);
-        const allIn = members.every((m) => targetSelected.has(m.id));
+        const allIn = members.length > 0 && members.every((m) => targetSelected.has(m.id));
         if (allIn) members.forEach((m) => targetSelected.delete(m.id));
         else members.forEach((m) => targetSelected.add(m.id));
         keepFormValues();
         renderModal();
       };
     });
-    backdrop.querySelectorAll('[data-tst]').forEach((chk) => {
+    backdrop.querySelectorAll('[data-tst], [data-tst-removed]').forEach((chk) => {
       chk.onchange = () => {
-        if (chk.checked) targetSelected.add(chk.dataset.tst);
-        else targetSelected.delete(chk.dataset.tst);
+        const sid = chk.dataset.tst || chk.dataset.tstRemoved;
+        if (chk.checked) targetSelected.add(sid);
+        else targetSelected.delete(sid);
+        keepFormValues();
+        renderModal();
       };
     });
 
@@ -600,10 +775,25 @@ function openAssignmentEditorModal(existing, onSaved) {
         return;
       }
 
-      if (targetMode === 'partial' && targetSelected.size === 0) {
-        showToast({ title: '일부 배포 대상 학생을 1명 이상 선택해 주세요.', tone: 'minus' });
+      if (targetSelected.size === 0) {
+        showToast({ title: '배포 대상 학생을 1명 이상 지정해 주세요.', tone: 'minus' });
         return;
       }
+
+      const finalTargetIds = Array.from(targetSelected);
+      const latestStudentsById = new Map((store.getState().students || []).map((s) => [s.id, s]));
+      const finalAssignedRoster = finalTargetIds.map((sid, idx) => {
+        const live = latestStudentsById.get(sid);
+        if (live) return toAssignedRosterEntry(live, idx);
+        return prevSnapById.get(sid) || {
+          id: sid,
+          number: idx + 1,
+          name: '삭제된 학생',
+          gender: 'F',
+          avatarId: 1,
+          groupId: null,
+        };
+      });
 
       const payload = {
         id: existing?.id || uid('asg'),
@@ -614,7 +804,9 @@ function openAssignmentEditorModal(existing, onSaved) {
         dueDate: String(fd.get('dueDate') || '').trim(),
         rewardPoints: Math.max(0, Math.min(20, Math.trunc(Number(fd.get('rewardPoints') || 0)))),
         visibility: String(fd.get('visibility') || 'private'),
-        targetStudentIds: targetMode === 'partial' ? Array.from(targetSelected) : null,
+        targetLocked: true,
+        targetStudentIds: finalTargetIds,
+        assignedRoster: finalAssignedRoster,
         checklistLinkMode: existing?.checklistLinkMode || 'check', // 'check' | 'score'
         closed: Boolean(existing?.closed),
         createdAt: existing?.createdAt || Date.now(),
@@ -685,6 +877,7 @@ function renderAssignmentDetail(container, assignmentId) {
           ` : ''}
         </div>
         <div class="asg-top-actions">
+          <button type="button" class="asg-btn is-outline is-sm" id="asg-btn-edit-targets">🎯 지정학생·수정</button>
           <button type="button" class="asg-btn is-outline is-sm" id="asg-btn-export-chk">체크표 연동 (${linkMode === 'score' ? '점수' : '체크'})</button>
           <button type="button" class="asg-btn is-primary is-sm" id="asg-btn-bulk-reward">★ 제출자 일괄 으쓱</button>
         </div>
@@ -707,15 +900,20 @@ function renderAssignmentDetail(container, assignmentId) {
     };
   });
 
+  // 지정학생 및 과제 설정 수정 모달 바로 열기
+  container.querySelector('#asg-btn-edit-targets').onclick = () => {
+    openAssignmentEditorModal(asg, () => renderAssignmentDetail(container, asg.id));
+  };
+
   // 체크표 연동 (체크표 제출여부 ↔ 점수 자동 입력 선택 및 중간 변경)
   container.querySelector('#asg-btn-export-chk').onclick = () => {
     openChecklistLinkModal(asg, students, subMap, () => renderAssignmentDetail(container, asg.id));
   };
 
-  // 제출자 일괄 으쓱 부여 (미지급자만)
+  // 제출자 일괄 으쓱 부여 (미지급 활성 학생만)
   container.querySelector('#asg-btn-bulk-reward').onclick = async () => {
     const pts = Math.max(1, Number(asg.rewardPoints) || 1);
-    const targets = submittedStudents.filter((st) => !subMap[st.id]?.rewardGiven);
+    const targets = submittedStudents.filter((st) => !subMap[st.id]?.rewardGiven && st._rosterStatus === 'active');
     if (targets.length === 0) {
       showToast({ title: '보상 점수를 줄 미지급 제출자가 없습니다.' });
       return;
@@ -921,13 +1119,16 @@ function renderStudentOverviewTab(bodyEl, asg, students, subMap, rerender) {
             const stTxt = !sub ? '미제출' : sub.status === 'graded' ? '채점완료' : sub.status === 'redo' ? '다시제출' : '제출됨';
             const tot = sub ? recalcSubmissionTotal(sub) : null;
             const checked = wbSendSelectedIds.has(st.id);
+            const isRemovedFromRoster = st._rosterStatus && st._rosterStatus !== 'active';
+            const removedBadge = st._rosterStatus === 'trashed' ? '휴지통' : st._rosterStatus === 'deleted' ? '명단삭제' : '';
             return `
               <div class="asg-sl-item ${selectedStudentId === st.id ? 'is-active' : ''}" data-pick-st="${st.id}" role="button" tabindex="0">
                 ${sub ? `<input type="checkbox" data-wb-chk="${st.id}" ${checked ? 'checked' : ''} title="만능칠판 일괄 불러오기 선택" style="margin:0 2px 0 0;accent-color:#2b8be0;">` : ''}
                 <span class="asg-sl-num">${st.number}</span>
-                <span class="asg-sl-name">${escapeHtml(st.name)}</span>
+                <span class="asg-sl-name">${escapeHtml(st.name)}${isRemovedFromRoster ? ` <small style="color:#b4233c;font-weight:800;">(${removedBadge})</small>` : ''}</span>
                 ${tot && tot.count > 0 ? `<span class="asg-sl-score">${tot.total}/${tot.max}</span>` : ''}
                 <span class="asg-sl-badge ${stCls}">${stTxt}</span>
+                ${isRemovedFromRoster ? `<button type="button" class="asg-mini-btn is-danger" data-remove-asg-st="${st.id}" title="이 과제 배당에서 수동 삭제" style="padding:1px 5px;min-height:20px;font-size:11px;">&times;</button>` : ''}
               </div>
             `;
           }).join('')}
@@ -937,16 +1138,22 @@ function renderStudentOverviewTab(bodyEl, asg, students, subMap, rerender) {
       <section class="asg-viewer-pane">
         ${!curStudent ? `<div class="asg-empty"><p>학생을 선택하세요.</p></div>` : !curSub ? `
           <div class="asg-empty">
-            <h3>${curStudent.number}번 ${escapeHtml(curStudent.name)}</h3>
+            <h3>${curStudent.number}번 ${escapeHtml(curStudent.name)}${curStudent._rosterStatus && curStudent._rosterStatus !== 'active' ? ` <small style="color:#b4233c;">(${curStudent._rosterStatus === 'trashed' ? '휴지통' : '명단 삭제됨'})</small>` : ''}</h3>
             <p>아직 과제를 제출하지 않았습니다.</p>
+            ${curStudent._rosterStatus && curStudent._rosterStatus !== 'active' ? `
+              <button type="button" class="asg-btn is-outline is-sm" id="btn-manual-unassign-st" style="margin-top:8px;color:#b4233c;border-color:#eb99a8;">🗑 이 과제 배당에서 수동 삭제</button>
+            ` : ''}
           </div>
         ` : `
           <div class="asg-viewer-head">
             <div>
-              <h3>${curStudent.number}번 ${escapeHtml(curStudent.name)}</h3>
+              <h3>${curStudent.number}번 ${escapeHtml(curStudent.name)}${curStudent._rosterStatus && curStudent._rosterStatus !== 'active' ? ` <small style="color:#b4233c;">(${curStudent._rosterStatus === 'trashed' ? '휴지통' : '명단 삭제됨'})</small>` : ''}</h3>
               <span class="asg-hint">제출 시각: ${new Date(curSub.submittedAt || Date.now()).toLocaleString('ko-KR')}</span>
             </div>
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              ${curStudent._rosterStatus && curStudent._rosterStatus !== 'active' ? `
+                <button type="button" class="asg-btn is-outline is-sm" id="btn-manual-unassign-st" style="color:#b4233c;border-color:#eb99a8;">🗑 배당 수동 삭제</button>
+              ` : ''}
               ${asg.kind === 'worksheet' ? `
                 <button type="button" class="asg-btn is-outline is-sm" id="btn-region-from-student">✂️ 이 답지에서 채점영역 지정</button>
                 <button type="button" class="asg-btn is-outline is-sm" id="btn-send-one-wb">🖍️ 만능칠판으로</button>
@@ -954,8 +1161,8 @@ function renderStudentOverviewTab(bodyEl, asg, students, subMap, rerender) {
               ` : (Array.isArray(curSub.files) && curSub.files.some((f) => f.mimeType?.startsWith('image/')) ? `
                 <button type="button" class="asg-btn is-outline is-sm" id="btn-send-one-wb">🖍️ 사진 칠판으로</button>
               ` : '')}
-              <button type="button" class="asg-btn is-primary is-sm" id="btn-give-one-reward" ${curSub.rewardGiven ? 'disabled' : ''}>
-                ${curSub.rewardGiven ? '✓ 으쓱 지급완료' : `★ 으쓱 +${Math.max(1, Number(asg.rewardPoints) || 1)}점 주기`}
+              <button type="button" class="asg-btn is-primary is-sm" id="btn-give-one-reward" ${curSub.rewardGiven || curStudent._rosterStatus !== 'active' ? 'disabled' : ''}>
+                ${curSub.rewardGiven ? '✓ 으쓱 지급완료' : curStudent._rosterStatus !== 'active' ? '명단 제외 학생' : `★ 으쓱 +${Math.max(1, Number(asg.rewardPoints) || 1)}점 주기`}
               </button>
             </div>
           </div>
@@ -1095,9 +1302,26 @@ function renderStudentOverviewTab(bodyEl, asg, students, subMap, rerender) {
     };
   });
 
+  bodyEl.querySelectorAll('[data-remove-asg-st]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const targetSt = students.find((s) => s.id === btn.dataset.removeAsgSt);
+      if (targetSt) {
+        manualRemoveStudentFromAssignment(asg.id, targetSt, rerender);
+      }
+    };
+  });
+
+  const manualUnassignBtn = bodyEl.querySelector('#btn-manual-unassign-st');
+  if (manualUnassignBtn && curStudent) {
+    manualUnassignBtn.onclick = () => {
+      manualRemoveStudentFromAssignment(asg.id, curStudent, rerender);
+    };
+  }
+
   bodyEl.querySelectorAll('[data-pick-st]').forEach((b) => {
     b.onclick = (e) => {
-      if (e.target.closest('input[type="checkbox"]')) return;
+      if (e.target.closest('input[type="checkbox"], button')) return;
       selectedStudentId = b.dataset.pickSt;
       renderStudentOverviewTab(bodyEl, asg, students, subMap, rerender);
     };
@@ -1988,18 +2212,19 @@ export function openCloudDriveSettingsModal(onUpdated) {
       const inputClassId = backdrop.querySelector('#cfg-fb-class-id')?.value.trim() || cfg.classId || '';
       const classId = await connectTeacherCloud(parsed, inputClassId, {
         onRemoteSubmissions: (grouped) => mergeRemoteSubmissions(grouped),
-        onRemoteTeacherState: (remoteData) => store.applyCloudSnapshot(remoteData),
+        onRemoteTeacherState: (remoteData, remoteUpdatedAt) =>
+          store.applyCloudSnapshot(remoteData, { remoteUpdatedAt }),
       });
       await store.update((s) => {
         s.cloudConfig.firebaseConfig = parsed;
         s.cloudConfig.classId = classId;
         s.cloudConfig.manuallyDisconnected = false;
-      });
+      }, null, { systemSync: true });
       // 기존 학급 코드로 접속했을 때 원격 데이터가 이미 존재하면 불러올지 선택 가능
       const existingRemote = await pullTeacherStateFromCloud().catch(() => null);
       if (existingRemote && inputClassId && inputClassId !== cfg.classId) {
         if (confirm(`서버 학급(${classId})에 저장된 기존 데이터가 있습니다. 서버 데이터를 이 기기로 불러올까요?\n(취소를 누르면 현재 기기 데이터로 서버를 덮어씁니다)`)) {
-          await store.applyCloudSnapshot(existingRemote);
+          await store.applyCloudSnapshot(existingRemote, { force: true });
           showToast({ title: '파이어스토어 서버에서 학급 전체 데이터를 불러왔습니다!', tone: 'plus' });
           close();
           if (typeof onUpdated === 'function') onUpdated();
@@ -2025,7 +2250,7 @@ export function openCloudDriveSettingsModal(onUpdated) {
           return;
         }
         if (!confirm('서버에 저장된 최신 학급 전체 데이터로 현재 기기 화면을 동기화할까요?')) return;
-        await store.applyCloudSnapshot(remote);
+        await store.applyCloudSnapshot(remote, { force: true });
         playSound('restoreDone');
         showToast({ title: '서버 학급 전체 데이터를 성공적으로 불러왔습니다!', tone: 'plus' });
         close();
@@ -2156,7 +2381,7 @@ export async function mergeRemoteSubmissions(grouped) {
         }
       }
     }
-  });
+  }, null, { systemSync: true });
 }
 
 /** 앱 시작 시 저장된(또는 기본 연결된) Firebase 프로젝트에 자동 복원 및 초기 동기화 */
@@ -2166,17 +2391,38 @@ export async function initTeacherCloudAutoConnect() {
   try {
     await connectTeacherCloud(cfg.firebaseConfig, cfg.classId, {
       onRemoteSubmissions: (grouped) => mergeRemoteSubmissions(grouped),
-      onRemoteTeacherState: (remoteData) => store.applyCloudSnapshot(remoteData),
+      onRemoteTeacherState: (remoteData, remoteUpdatedAt) =>
+        store.applyCloudSnapshot(remoteData, { remoteUpdatedAt }),
     });
-    // 새 기기/새 브라우저에서 처음 접속했는데 서버에 이미 학급 데이터가 있다면 샘플로 덮어쓰지 않고 서버 데이터를 우선 복원
-    if (store.wasFreshlyCreated) {
-      const existingRemote = await pullTeacherStateFromCloud().catch(() => null);
-      if (existingRemote) {
-        await store.applyCloudSnapshot(existingRemote);
+
+    const existingRemote = await pullTeacherStateFromCloud().catch(() => null);
+    const curLocal = store.getState();
+    const localMod = Boolean(curLocal?.userModified);
+    const remoteMod = existingRemote ? inferIsUserModified(existingRemote) : false;
+    const localTime = Number(curLocal?.updatedAt || 0);
+    const remoteTime = Number(existingRemote?.updatedAt || 0);
+
+    if (existingRemote) {
+      // 1) 로컬이 테스트용 초기 샘플(!localMod)인데 서버에 교사가 수정한 실제 데이터가 있으면 무조건 서버 데이터를 복원 (절대 로컬 샘플로 서버를 덮어쓰지 않음)
+      if (!localMod && (remoteMod || store.wasFreshlyCreated)) {
+        await store.applyCloudSnapshot(existingRemote, { force: true, remoteUpdatedAt: remoteTime });
+        store.wasFreshlyCreated = false;
+        return;
+      }
+      // 2) 양쪽 모두 실제 데이터인데 서버 스냅샷이 더 최신인 경우 서버 데이터를 복원
+      if (remoteMod && remoteTime > localTime) {
+        await store.applyCloudSnapshot(existingRemote, { remoteUpdatedAt: remoteTime });
+        store.wasFreshlyCreated = false;
+        return;
+      }
+      // 3) 로컬도 아직 수정되지 않은 초기 샘플이고 서버에도 이미 스냅샷이 존재하면 불필요한 샘플 재업로드 생략
+      if (!localMod) {
         store.wasFreshlyCreated = false;
         return;
       }
     }
+
+    // 로컬에서 교사가 수정한 최신 데이터(localMod === true)가 있거나 서버가 완전히 비어 있을 때만 서버로 동기화
     await syncTeacherStateToCloud(store.getState());
   } catch (err) {
     console.warn('[CR2 Cloud] auto-connect skipped:', err);

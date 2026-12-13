@@ -593,7 +593,7 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
       };
     });
 
-    root.querySelector('#btn-roster-save-inline').onclick = async () => {
+    const saveInlineRosterChanges = async ({ showConfirmToast = false } = {}) => {
       await store.update((s) => {
         for (const st of students) {
           const numEl = root.querySelector(`[data-r-num="${st.id}"]`);
@@ -625,9 +625,18 @@ function bindUnifiedMgmtEvents(root, state, students, groups) {
           }
         }
       });
-      playSound('confirm');
-      showToast({ title: '학생 명단 변경사항을 저장했습니다!', tone: 'plus' });
+      if (showConfirmToast) {
+        playSound('confirm');
+        showToast({ title: '학생 명단 변경사항을 저장했습니다!', tone: 'plus' });
+      }
     };
+
+    root.querySelector('#btn-roster-save-inline').onclick = () => saveInlineRosterChanges({ showConfirmToast: true });
+
+    // 번호·이름·성별·소속 모둠·출결 인라인 값 변경 시 즉시 자동 저장하여 탭 전환·새로고침 시에도 유실 방지
+    root.querySelectorAll('[data-r-num], [data-r-name], [data-r-gender], [data-r-group], [data-r-absent]').forEach((el) => {
+      el.onchange = () => saveInlineRosterChanges({ showConfirmToast: false });
+    });
 
     const pasteAreaEl = root.querySelector('#paste-roster-area');
     if (pasteAreaEl) {

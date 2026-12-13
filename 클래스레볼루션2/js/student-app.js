@@ -241,7 +241,7 @@ function computeGroupSummaries() {
 /** 학생 개인 기준 화면 모델 생성 */
 function buildStudentDashboardModel(me) {
   const assignments = [...(classData.assignments || [])]
-    .filter((a) => !Array.isArray(a.targetStudentIds) || a.targetStudentIds.length === 0 || a.targetStudentIds.includes(me.id))
+    .filter((a) => (Array.isArray(a.targetStudentIds) ? a.targetStudentIds.includes(me.id) : true))
     .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
   // 지금 할 과제: 미마감 미제출 과제 + 다시제출 요청 과제 + 실시간 진행 중 퀴즈

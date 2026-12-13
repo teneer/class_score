@@ -35,6 +35,36 @@ export function uid(prefix = 'id') {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+const SAMPLE_DEFAULT_NAMES = [
+  '김하늘', '이도윤', '박서연', '최시우',
+  '정지아', '강민준', '조은서', '윤예준',
+  '장하은', '임주원', '한수아', '오건우',
+  '서지유', '신현우', '권다은', '황선우',
+  '안채원', '송유준', '전소율', '홍지호',
+];
+
+/** 저장된 상태가 초기 테스트 샘플 그대로인지 실제 교사가 수정한 데이터인지 판별 */
+export function inferIsUserModified(data) {
+  if (!data || typeof data !== 'object') return false;
+  if (typeof data.userModified === 'boolean') return data.userModified;
+  const sts = Array.isArray(data.students) ? data.students : [];
+  const grps = Array.isArray(data.groups) ? data.groups : [];
+  if (Array.isArray(data.assignments) && data.assignments.length > 0) return true;
+  if (Array.isArray(data.selfChecks) && data.selfChecks.length > 0) return true;
+  if (sts.length !== SAMPLE_DEFAULT_NAMES.length || grps.length !== 5) return true;
+  for (let i = 0; i < SAMPLE_DEFAULT_NAMES.length; i++) {
+    if (sts[i]?.id !== `st-${i + 1}` || sts[i]?.name !== SAMPLE_DEFAULT_NAMES[i] || sts[i]?.trashed) {
+      return true;
+    }
+  }
+  for (let i = 0; i < 5; i++) {
+    if (grps[i]?.id !== `grp-${i + 1}` || grps[i]?.name !== `그룹 ${i + 1}`) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** 초기 샘플 상태 생성 (개인정보 없는 가상 학생 20명 + 5개 모둠) */
 export function createDefaultState() {
   const sampleNames = [
@@ -94,6 +124,8 @@ export function createDefaultState() {
 
   return {
     schemaVersion: 1,
+    updatedAt: 0,
+    userModified: false,
     classInfo: {
       name: '우리반 5기',
       motto: '우리 반의 한 마디를 작성해주세요!',
@@ -274,9 +306,55 @@ class AppStore {
       loginPw: typeof s.loginPw === 'string' ? s.loginPw : '1234',
       loginEnabled: s.loginEnabled !== false,
     }));
+    const rawAssignments = Array.isArray(data.assignments) ? data.assignments : [];
+    const activeForMigration = students
+      .filter((s) => !s.trashed)
+      .sort((a, b) => (a.number || 0) - (b.number || 0));
+    const assignments = rawAssignments.map((asg) => {
+      if (!asg || typeof asg !== 'object') return asg;
+      // 기존에 targetStudentIds가 고정되지 않았던 구버전 과제도 현재 명단 기준으로 고정 스냅샷화
+      const hasExplicitIds = Array.isArray(asg.targetStudentIds);
+      const lockedIds = hasExplicitIds
+        ? asg.targetStudentIds
+        : activeForMigration.map((s) => s.id);
+      const prevRosterMap = new Map(
+        (Array.isArray(asg.assignedRoster) ? asg.assignedRoster : []).map((r) => [r.id, r])
+      );
+      const allById = new Map(students.map((s) => [s.id, s]));
+      const assignedRoster = lockedIds.map((sid, idx) => {
+        const cur = allById.get(sid);
+        if (cur) {
+          return {
+            id: cur.id,
+            number: cur.number,
+            name: cur.name,
+            gender: cur.gender || 'F',
+            avatarId: cur.avatarId || 1,
+            groupId: cur.groupId || null,
+          };
+        }
+        return prevRosterMap.get(sid) || {
+          id: sid,
+          number: idx + 1,
+          name: '삭제된 학생',
+          gender: 'F',
+          avatarId: 1,
+          groupId: null,
+        };
+      });
+      return {
+        ...asg,
+        targetLocked: true,
+        targetStudentIds: lockedIds,
+        assignedRoster,
+      };
+    });
+
     return {
       ...def,
       ...data,
+      updatedAt: Number(data.updatedAt) || 0,
+      userModified: inferIsUserModified(data),
       students,
       classInfo: { ...def.classInfo, ...(data.classInfo || {}) },
       uiPrefs: { ...def.uiPrefs, ...(data.uiPrefs || {}) },
@@ -304,7 +382,7 @@ class AppStore {
       },
       tools: { ...def.tools, ...(data.tools || {}) },
       history: Array.isArray(data.history) ? data.history : [],
-      assignments: Array.isArray(data.assignments) ? data.assignments : [],
+      assignments,
       submissions: data.submissions && typeof data.submissions === 'object' ? data.submissions : {},
       selfChecks: Array.isArray(data.selfChecks) ? data.selfChecks : [],
       cyberRoom: {
@@ -423,8 +501,13 @@ class AppStore {
   }
 
   /** 상태 변경 및 저장 + 타 탭 브로드캐스트 */
-  async update(mutator, broadcastEvent = null) {
+  async update(mutator, broadcastEvent = null, { systemSync = false } = {}) {
     const result = mutator(this.state);
+    if (!systemSync) {
+      const prevTime = Number(this.state.updatedAt) || 0;
+      this.state.updatedAt = Math.max(Date.now(), prevTime + 1);
+      this.state.userModified = true;
+    }
     await this._writeDB(this.state);
     this._emit();
     if (this.channel) {
@@ -482,7 +565,11 @@ class AppStore {
     if (!payload || !Array.isArray(payload.students) || !payload.classInfo) {
       throw new Error('클래스123 복원 백업 형식과 맞지 않습니다.');
     }
-    this.state = this._ensureShape(payload);
+    this.state = this._ensureShape({
+      ...payload,
+      userModified: true,
+      updatedAt: Math.max(Date.now(), (Number(this.state?.updatedAt) || 0) + 1),
+    });
     await this._writeDB(this.state);
     this._emit();
     if (this.channel) {
@@ -490,15 +577,33 @@ class AppStore {
     }
   }
 
-  /** Firestore 원격 교사 스냅샷을 로컬 상태에 안전 반영 (cloudConfig · submissions 보존) */
-  async applyCloudSnapshot(remoteData) {
-    if (!remoteData || typeof remoteData !== 'object') return;
+  /** Firestore 원격 교사 스냅샷을 로컬 상태에 안전 반영 (구버전/샘플 역전 덮어쓰기 차단 + cloudConfig · submissions 보존) */
+  async applyCloudSnapshot(remoteData, { force = false, remoteUpdatedAt = 0 } = {}) {
+    if (!remoteData || typeof remoteData !== 'object') return false;
+    const localMod = Boolean(this.state?.userModified);
+    const remoteMod = inferIsUserModified(remoteData);
+    const localTime = Number(this.state?.updatedAt || 0);
+    const rTime = Math.max(Number(remoteData.updatedAt || 0), Number(remoteUpdatedAt || 0));
+
+    if (!force) {
+      // 1) 로컬은 교사가 수정한 실제 학급인데 원격이 초기 샘플이면 절대 덮어쓰지 않음
+      if (localMod && !remoteMod) {
+        return false;
+      }
+      // 2) 로컬 수정 시각이 원격 스냅샷보다 더 최신이면 구버전 원격 스냅샷 무시
+      if (localTime > 0 && rTime > 0 && rTime < localTime) {
+        return false;
+      }
+    }
+
     const preservedCloud = this.state?.cloudConfig ? { ...this.state.cloudConfig } : null;
     const preservedSubs = this.state?.submissions ? { ...this.state.submissions } : {};
     this.isApplyingCloud = true;
     try {
       this.state = this._ensureShape({
         ...remoteData,
+        updatedAt: rTime || localTime,
+        userModified: remoteMod,
         cloudConfig: preservedCloud || remoteData.cloudConfig,
         submissions: { ...(remoteData.submissions || {}), ...preservedSubs },
       });
@@ -507,13 +612,17 @@ class AppStore {
       if (this.channel) {
         this.channel.postMessage({ tabId: TAB_ID, type: 'state-updated', event: { kind: 'restored' } });
       }
+      return true;
     } finally {
       this.isApplyingCloud = false;
     }
   }
 
   async resetToDemo() {
-    this.state = createDefaultState();
+    const fresh = createDefaultState();
+    fresh.updatedAt = Date.now();
+    fresh.userModified = true;
+    this.state = fresh;
     await this._writeDB(this.state);
     this._emit();
     if (this.channel) {

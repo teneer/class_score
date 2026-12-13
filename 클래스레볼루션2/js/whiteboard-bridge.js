@@ -307,11 +307,13 @@ export async function initWhiteboardScoreBridge() {
   } catch {}
 
   const state = store.getState();
+  const wbIsNewer = !state?.userModified || (Number(pendingWbPacket?.updatedAt || 0) > Number(state?.updatedAt || 0));
   if (
     pendingWbPacket &&
     pendingWbPacket.source === 'wb7' &&
     pendingWbPacket.rev &&
-    pendingWbPacket.rev !== state?.wbScoreboard?.lastAppliedWbRev
+    pendingWbPacket.rev !== state?.wbScoreboard?.lastAppliedWbRev &&
+    wbIsNewer
   ) {
     await applyWb7ScorePacket(pendingWbPacket);
   } else {

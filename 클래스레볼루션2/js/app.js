@@ -10,7 +10,7 @@ import { renderPickerView, renderTimerView, setPickerSubTool } from './views/too
 import { renderBulkScoreView, setBulkScoreTab } from './views/bulk-score.js';
 import { renderAssignmentsView, initTeacherCloudAutoConnect, openCloudDriveSettingsModal } from './views/assignments.js';
 import { renderCyberView } from './views/cyber.js';
-import { isCloudConnected, syncTeacherStateToCloud } from './cloud-sync.js';
+import { isCloudConnected, syncTeacherStateToCloud, markLocalTeacherMutation } from './cloud-sync.js';
 import { openExternalWhiteboard, initWhiteboardScoreBridge } from './whiteboard-bridge.js';
 
 const LAST_MODE_STORAGE_KEY = 'class123_last_mode';
@@ -144,21 +144,40 @@ async function bootstrap() {
           sc.entries[stId] = val;
         }
       }
-    });
+    }, null, { systemSync: true });
   });
 
   // 상태 변경 구독 (파이어스토어 연결 시 전체 학급 데이터 실시간 동기화 — 원격 반영 중 루프 방지)
   let cloudSyncDebounce = null;
+  let pendingCloudFlush = false;
+  const flushCloudSyncNow = () => {
+    if (!pendingCloudFlush || !isCloudConnected() || store.isApplyingCloud) return;
+    clearTimeout(cloudSyncDebounce);
+    cloudSyncDebounce = null;
+    pendingCloudFlush = false;
+    syncTeacherStateToCloud(store.getState()).catch((err) => {
+      console.warn('[CR2 Cloud] sync failed:', err);
+    });
+  };
+
   store.subscribe(() => {
     renderChrome();
     renderCurrentView();
-    if (isCloudConnected() && !store.isApplyingCloud) {
-      clearTimeout(cloudSyncDebounce);
-      cloudSyncDebounce = setTimeout(() => {
-        syncTeacherStateToCloud(store.getState()).catch(() => {});
-      }, 450);
+    if (!store.isApplyingCloud) {
+      const latest = store.getState();
+      markLocalTeacherMutation(latest?.updatedAt || Date.now());
+      if (isCloudConnected()) {
+        pendingCloudFlush = true;
+        clearTimeout(cloudSyncDebounce);
+        cloudSyncDebounce = setTimeout(flushCloudSyncNow, 300);
+      }
     }
   });
+
+  window.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushCloudSyncNow();
+  });
+  window.addEventListener('pagehide', flushCloudSyncNow);
 
   // 만능칠판7 내장 학급온도계 ↔ 클래스레볼루션2 황금알·모둠점수 양방향 실시간 연동 초기화
   await initWhiteboardScoreBridge();

@@ -236,8 +236,25 @@ export async function testDriveBridge(bridgeUrl, folderName = '클래스레볼�
 
 let fbRuntime = null; // { fs, db, config, classId, unsubs: [], clientTag }
 let studentRtRef = null; // 학생 페이지의 활성 Firestore 런타임 참조 (파일 업로드/다운로드용)
-const LOCAL_CLIENT_TAG = `cr2-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+const CLIENT_TAG_STORAGE_KEY = 'cr2_teacher_client_tag_v1';
+function resolvePersistentClientTag() {
+  const generated = `cr2-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  try {
+    const existing = sessionStorage.getItem(CLIENT_TAG_STORAGE_KEY);
+    if (existing && /^cr2-[a-z0-9-]+$/i.test(existing)) return existing;
+    sessionStorage.setItem(CLIENT_TAG_STORAGE_KEY, generated);
+  } catch {}
+  return generated;
+}
+const LOCAL_CLIENT_TAG = resolvePersistentClientTag();
+let inFlightTeacherSyncCount = 0;
+let pendingLocalMutationAt = 0;
 const resolvedAssetBlobUrls = new Map();
+
+/** 로컬 상태 변경이 발생했음을 즉시 기록해 업로드 완료 전 구버전 원격 스냅샷 역전 덮어쓰기를 차단 */
+export function markLocalTeacherMutation(updatedAt = Date.now()) {
+  pendingLocalMutationAt = Math.max(pendingLocalMutationAt, Number(updatedAt) || Date.now());
+}
 
 async function loadFirebaseRuntime(config, appSuffix = 'teacher') {
   const parsed = parseFirebaseConfig(config);
@@ -500,15 +517,28 @@ export async function connectTeacherCloud(firebaseConfig, classId, { onRemoteSub
   fbRuntime.unsubs.push(unsubCyber);
 
   // 다른 교사 PC에서 저장한 전체 학급 상태 실시간 감지
+  // (최초 연결 시의 초기 스냅샷은 initTeacherCloudAutoConnect / 수동 연결 핸드셰이크에서 타임스탬프·수정여부 검증 후 처리하므로 레이스 방지를 위해 건너뜀)
   const fullRef = rt.fs.doc(rt.db, 'cr2Classes', cid, 'teacherState', 'full');
+  let isInitialSnapshot = true;
   const unsubFull = rt.fs.onSnapshot(fullRef, async (snap) => {
+    if (isInitialSnapshot) {
+      isInitialSnapshot = false;
+      return;
+    }
     if (!snap.exists()) return;
+    if (inFlightTeacherSyncCount > 0) return;
     const meta = snap.data();
     if (!meta || meta.clientTag === LOCAL_CLIENT_TAG) return;
+    const remoteStamp = Number(meta.updatedAt || 0);
+    if (pendingLocalMutationAt > 0 && remoteStamp > 0 && remoteStamp <= pendingLocalMutationAt) {
+      return;
+    }
     if (typeof onRemoteTeacherState === 'function') {
       try {
         const restored = await pullTeacherStateFromCloud();
-        if (restored) onRemoteTeacherState(restored, meta.updatedAt || 0);
+        if (restored && inFlightTeacherSyncCount === 0) {
+          onRemoteTeacherState(restored, remoteStamp);
+        }
       } catch (e) {
         console.warn('[CR2 Cloud] remote teacher state pull skipped:', e);
       }
@@ -523,7 +553,10 @@ export async function connectTeacherCloud(firebaseConfig, classId, { onRemoteSub
 export async function syncTeacherStateToCloud(state) {
   if (!isCloudConnected() || !state) return;
   const { fs, db, classId } = fbRuntime;
-  const now = Date.now();
+  const now = Math.max(Date.now(), Number(state.updatedAt) || 0);
+  pendingLocalMutationAt = Math.max(pendingLocalMutationAt, now);
+  inFlightTeacherSyncCount++;
+  try {
 
   // 1) 학생 대시보드가 구독하는 공개 요약 문서 (cr2Classes/{classId})
   // 과제 중 무거운 워크시트 이미지 페이지도 학생이 봐야 하므로 포함하되, 총량이 800KB를 넘지 않게 안전 직렬화
@@ -591,6 +624,8 @@ export async function syncTeacherStateToCloud(state) {
   // submissions는 서브컬렉션(cr2Classes/{classId}/submissions)에 개별 저장되므로 중복 제외 후 청크 저장
   const snapshotCopy = {
     schemaVersion: state.schemaVersion || 1,
+    updatedAt: now,
+    userModified: Boolean(state.userModified),
     classInfo: state.classInfo,
     uiPrefs: state.uiPrefs,
     students: state.students,
@@ -630,6 +665,9 @@ export async function syncTeacherStateToCloud(state) {
       updatedAt: now,
     });
   }
+  } finally {
+    inFlightTeacherSyncCount = Math.max(0, inFlightTeacherSyncCount - 1);
+  }
 }
 
 /** Firestore에 저장된 교사 전체 학급 상태를 불러와 복원용 객체로 반환 */
@@ -651,7 +689,11 @@ export async function pullTeacherStateFromCloud() {
     jsonStr = data.payload || '';
   }
   if (!jsonStr) return null;
-  return JSON.parse(jsonStr);
+  const parsed = JSON.parse(jsonStr);
+  if (parsed && typeof parsed === 'object' && !parsed.updatedAt && data.updatedAt) {
+    parsed.updatedAt = Number(data.updatedAt) || 0;
+  }
+  return parsed;
 }
 
 /** 단일 제출물(학생 제출 또는 교사 채점/피드백)을 Firestore에 저장 */
