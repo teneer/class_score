@@ -8,6 +8,17 @@ const STUDENT_HASH_PREFIX = 'CR2S.';
 const FIRESTORE_CHUNK_CHARS = 650000; // Firestore 1MB 문서 한도 대비 안전한 Base64/JSON 청크 크기
 const FS_ASSET_SCHEME = 'fsasset://';
 
+/** 기본 연결 Firebase 프로젝트 설정 (class-score-cr2-2026) */
+export const DEFAULT_FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyCX-OQkeyupFMzAY-wXFqs0WXPMnJsz4TQ',
+  authDomain: 'class-score-cr2-2026.firebaseapp.com',
+  projectId: 'class-score-cr2-2026',
+  storageBucket: 'class-score-cr2-2026.firebasestorage.app',
+  messagingSenderId: '823063874831',
+  appId: '1:823063874831:web:3b802292811dc45f27827a',
+};
+export const DEFAULT_CLASS_ID = 'cr2_main_class';
+
 /** 선택 사항: 교사가 원할 때 구글 드라이브로도 저장할 수 있는 Apps Script 템플릿 */
 export const GOOGLE_APPS_SCRIPT_TEMPLATE = `// 클래스레볼루션2 - 구글 드라이브 과제 파일 저장 브리지 (선택 사항)
 function getOrCreateFolder_(parent, name) {

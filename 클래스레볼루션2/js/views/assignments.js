@@ -19,6 +19,8 @@ import {
 import { importTemplateFiles } from '../doc-importer.js';
 import { sendImagesToWhiteboard } from '../whiteboard-bridge.js';
 import {
+  DEFAULT_FIREBASE_CONFIG,
+  DEFAULT_CLASS_ID,
   GOOGLE_APPS_SCRIPT_TEMPLATE,
   parseFirebaseConfig,
   buildStudentConnectUrl,
@@ -1925,16 +1927,17 @@ export function openCloudDriveSettingsModal(onUpdated) {
       <div class="dialog-body" style="max-height:76vh;overflow-y:auto;">
         <div class="asg-subpanel">
           <h4>1. 파이어스토어(Firebase Firestore) 서버 연결 — 모든 학급 데이터 실시간 저장</h4>
-          <p class="asg-hint">학생 명단·계정, 자리배치, 개인/모둠/황금알 점수, 점수 이력, 체크표, 뽑기 세트, 과제·제출물·첨부파일, 사이버방 등 <strong>모든 서버 데이터가 Firestore(<code>cr2Classes</code>)에 통합 저장</strong>됩니다. 같은 Firebase 프로젝트에 <code>firestore.rules</code>를 게시하면 만능칠판-test와 함께 사용할 수 있습니다.</p>
-          <textarea id="cfg-fb-json" rows="4" placeholder='Firebase 웹 앱 설정(firebaseConfig)을 붙여넣으세요. 예: {"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'>${cfg.firebaseConfig ? escapeHtml(JSON.stringify(cfg.firebaseConfig, null, 2)) : ''}</textarea>
+          <p class="asg-hint">학생 명단·계정, 자리배치, 개인/모둠/황금알 점수, 점수 이력, 체크표, 뽑기 세트, 과제·제출물·첨부파일, 사이버방 등 <strong>모든 서버 데이터가 기본 Firebase 프로젝트(<code>class-score-cr2-2026</code> · <code>cr2Classes</code>)에 자동 연결·저장</strong>됩니다. 만능칠판7도 동일한 기본 프로젝트를 함께 사용할 수 있습니다.</p>
+          <textarea id="cfg-fb-json" rows="4" placeholder='Firebase 웹 앱 설정(firebaseConfig)을 붙여넣으세요. 예: {"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'>${escapeHtml(JSON.stringify(cfg.firebaseConfig || DEFAULT_FIREBASE_CONFIG, null, 2))}</textarea>
           <div class="field-row" style="margin-top:8px;">
             <label class="field-label" style="flex:1;">
-              <span>학급 고유 코드 (다른 교실 PC와 동기화 시 동일 코드 입력 · 비워두면 자동 생성)</span>
-              <input type="text" id="cfg-fb-class-id" value="${escapeAttr(cfg.classId || '')}" placeholder="예: cls_2026_grade5_1">
+              <span>학급 고유 코드 (다른 교실 PC와 동기화 시 동일 코드 입력 · 기본값: ${escapeHtml(DEFAULT_CLASS_ID)})</span>
+              <input type="text" id="cfg-fb-class-id" value="${escapeAttr(cfg.classId || DEFAULT_CLASS_ID)}" placeholder="예: ${escapeAttr(DEFAULT_CLASS_ID)}">
             </label>
           </div>
           <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap;">
             <button type="button" class="asg-btn is-primary is-sm" id="btn-fb-connect">${isCloudConnected() ? '서버 설정 저장 / 재연결' : '파이어스토어 연결하기'}</button>
+            <button type="button" class="asg-btn is-outline is-sm" id="btn-fb-reset-default">기본 서버값 복원</button>
             ${isCloudConnected() ? `
               <button type="button" class="asg-btn is-outline is-sm" id="btn-fb-pull-full">📥 서버에서 학급 전체 데이터 불러오기</button>
               <button type="button" class="asg-btn is-danger-solid is-sm" id="btn-fb-disconnect">연결 해제</button>
@@ -1990,6 +1993,7 @@ export function openCloudDriveSettingsModal(onUpdated) {
       await store.update((s) => {
         s.cloudConfig.firebaseConfig = parsed;
         s.cloudConfig.classId = classId;
+        s.cloudConfig.manuallyDisconnected = false;
       });
       // 기존 학급 코드로 접속했을 때 원격 데이터가 이미 존재하면 불러올지 선택 가능
       const existingRemote = await pullTeacherStateFromCloud().catch(() => null);
@@ -2032,6 +2036,15 @@ export function openCloudDriveSettingsModal(onUpdated) {
     };
   }
 
+  const resetDefBtn = backdrop.querySelector('#btn-fb-reset-default');
+  if (resetDefBtn) {
+    resetDefBtn.onclick = () => {
+      backdrop.querySelector('#cfg-fb-json').value = JSON.stringify(DEFAULT_FIREBASE_CONFIG, null, 2);
+      backdrop.querySelector('#cfg-fb-class-id').value = DEFAULT_CLASS_ID;
+      showToast({ title: '기본 Firebase 프로젝트(class-score-cr2-2026) 설정값을 채웠습니다.' });
+    };
+  }
+
   const discBtn = backdrop.querySelector('#btn-fb-disconnect');
   if (discBtn) {
     discBtn.onclick = async () => {
@@ -2039,6 +2052,7 @@ export function openCloudDriveSettingsModal(onUpdated) {
       disconnectCloud();
       await store.update((s) => {
         s.cloudConfig.firebaseConfig = null;
+        s.cloudConfig.manuallyDisconnected = true;
       });
       showToast({ title: '서버 연결이 해제되었습니다.' });
       close();
@@ -2145,15 +2159,24 @@ export async function mergeRemoteSubmissions(grouped) {
   });
 }
 
-/** 앱 시작 시 저장된 Firebase 연결이 있으면 자동 복원 */
+/** 앱 시작 시 저장된(또는 기본 연결된) Firebase 프로젝트에 자동 복원 및 초기 동기화 */
 export async function initTeacherCloudAutoConnect() {
   const cfg = store.getState().cloudConfig;
-  if (!cfg?.firebaseConfig || !cfg?.classId) return;
+  if (cfg?.manuallyDisconnected || !cfg?.firebaseConfig || !cfg?.classId) return;
   try {
     await connectTeacherCloud(cfg.firebaseConfig, cfg.classId, {
       onRemoteSubmissions: (grouped) => mergeRemoteSubmissions(grouped),
       onRemoteTeacherState: (remoteData) => store.applyCloudSnapshot(remoteData),
     });
+    // 새 기기/새 브라우저에서 처음 접속했는데 서버에 이미 학급 데이터가 있다면 샘플로 덮어쓰지 않고 서버 데이터를 우선 복원
+    if (store.wasFreshlyCreated) {
+      const existingRemote = await pullTeacherStateFromCloud().catch(() => null);
+      if (existingRemote) {
+        await store.applyCloudSnapshot(existingRemote);
+        store.wasFreshlyCreated = false;
+        return;
+      }
+    }
     await syncTeacherStateToCloud(store.getState());
   } catch (err) {
     console.warn('[CR2 Cloud] auto-connect skipped:', err);

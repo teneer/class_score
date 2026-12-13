@@ -5,6 +5,8 @@ import { playSound } from './audio.js';
 import { gradeQuizSubmission } from './quiz-csv.js';
 import { mountWorksheetEditor, renderWorksheetComposite } from './worksheet-renderer.js';
 import {
+  DEFAULT_FIREBASE_CONFIG,
+  DEFAULT_CLASS_ID,
   parseStudentConnectHash,
   connectStudentCloud,
   uploadFileToDrive,
@@ -1378,7 +1380,10 @@ async function bootstrapStudentApp() {
     saveServer(hashServer);
     history.replaceState(null, '', location.pathname + location.search);
   }
-  const serverInfo = hashServer || loadSavedServer();
+  const serverInfo = hashServer || loadSavedServer() || {
+    config: DEFAULT_FIREBASE_CONFIG,
+    classId: DEFAULT_CLASS_ID,
+  };
   loggedStudentId = loadSavedSession();
 
   if (serverInfo?.config && serverInfo?.classId) {

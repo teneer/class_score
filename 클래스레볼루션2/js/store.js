@@ -1,4 +1,5 @@
 // 로컬 IndexedDB 저장소 + 다중 탭 실시간 동기화 + JSON 백업/복원
+import { DEFAULT_FIREBASE_CONFIG, DEFAULT_CLASS_ID } from './cloud-sync.js';
 
 const DB_NAME = 'Class123RestoredDB';
 const DB_VERSION = 1;
@@ -219,8 +220,9 @@ export function createDefaultState() {
       specialPendingCarry: 0, // 특별 모둠점수 누적 잔여분
     },
     cloudConfig: {
-      firebaseConfig: null,
-      classId: '',
+      firebaseConfig: { ...DEFAULT_FIREBASE_CONFIG },
+      classId: DEFAULT_CLASS_ID,
+      manuallyDisconnected: false,
       driveBridgeUrl: '',
       driveFolderName: '클래스레볼루션2',
     },
@@ -231,6 +233,7 @@ class AppStore {
   constructor() {
     this.db = null;
     this.state = null;
+    this.wasFreshlyCreated = false;
     this.isApplyingCloud = false;
     this.listeners = new Set();
     this.syncListeners = new Set();
@@ -249,8 +252,10 @@ class AppStore {
     this.db = await this._openDB();
     const saved = await this._readDB();
     if (saved && saved.schemaVersion === 1 && Array.isArray(saved.students)) {
+      this.wasFreshlyCreated = false;
       this.state = this._ensureShape(saved);
     } else {
+      this.wasFreshlyCreated = true;
       this.state = createDefaultState();
       await this._writeDB(this.state);
     }
@@ -321,6 +326,11 @@ class AppStore {
       cloudConfig: {
         ...def.cloudConfig,
         ...(data.cloudConfig || {}),
+        firebaseConfig: data.cloudConfig?.manuallyDisconnected
+          ? (data.cloudConfig?.firebaseConfig || null)
+          : (data.cloudConfig?.firebaseConfig || { ...DEFAULT_FIREBASE_CONFIG }),
+        classId: (data.cloudConfig?.classId || DEFAULT_CLASS_ID).trim() || DEFAULT_CLASS_ID,
+        manuallyDisconnected: Boolean(data.cloudConfig?.manuallyDisconnected),
         driveFolderName: (data.cloudConfig?.driveFolderName || '클래스레볼루션2').trim() || '클래스레볼루션2',
       },
     };

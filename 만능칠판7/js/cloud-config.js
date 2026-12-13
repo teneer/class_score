@@ -1,5 +1,14 @@
 const required = ['apiKey', 'authDomain', 'projectId', 'appId'];
 
+export const DEFAULT_FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyCX-OQkeyupFMzAY-wXFqs0WXPMnJsz4TQ',
+  authDomain: 'class-score-cr2-2026.firebaseapp.com',
+  projectId: 'class-score-cr2-2026',
+  storageBucket: 'class-score-cr2-2026.firebasestorage.app',
+  messagingSenderId: '823063874831',
+  appId: '1:823063874831:web:3b802292811dc45f27827a',
+};
+
 export function parseFirebaseConfig(source) {
   let input;
   if (typeof source === 'object' && source) input = source;

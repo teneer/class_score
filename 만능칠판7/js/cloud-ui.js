@@ -1,7 +1,7 @@
 import {wireFirebaseGuide} from './firebase-guide.js';
 import {uid} from './constants.js';
 import {assetReferences} from './files.js';
-import {deviceInviteURL, encodeDeviceKey, encodeInvite, parseFirebaseConfig, readDeviceKey, readInvite} from './cloud-config.js';
+import {DEFAULT_FIREBASE_CONFIG, deviceInviteURL, encodeDeviceKey, encodeInvite, parseFirebaseConfig, readDeviceKey, readInvite} from './cloud-config.js';
 import {drawDeviceQR} from './device-qr.js';
 import {FileTransfer} from './file-transfer.js';
 
@@ -47,7 +47,10 @@ export function wireCloudUI({cloud,files,openModal,notify,flush,pages,current,us
     const guideOpen = name === 'guide';
     const shown = guideOpen ? 'first' : name;
     text('deviceTitle',titles[name]);
-    if (name==='first' || guideOpen) guide.open(guideOpen,guideOpen?5:0);
+    if (name==='first' && !$('firebaseConfig').value.trim()) {
+      $('firebaseConfig').value = JSON.stringify(DEFAULT_FIREBASE_CONFIG, null, 2);
+    }
+    if (name==='first' || guideOpen) guide.open(guideOpen,guideOpen?5:4);
     $('deviceModal').querySelector('.device-dialog').scrollTop=0;
     for (const item of $('deviceModal').querySelectorAll('[data-stage]')) item.hidden = item.dataset.stage !== shown;
     text('deviceMessage','');

@@ -18,7 +18,7 @@ import {assetReferences, prepareFiles, BoardFiles, readDataURL} from './js/files
 import {CloudBoard} from './js/cloud.js?v=goal-table-1';
 import {wireScoreSync} from './js/score-sync.js?v=wb7-isolated-1';
 import {boardPages, pagePatch, pageTitle, validViewState} from './js/cloud-model.js?v=goal-table-1';
-import {wireCloudUI} from './js/cloud-ui.js?v=toolbar-status-1';
+import {wireCloudUI} from './js/cloud-ui.js?v=wb7-defaultfb-1';
 import {validateContent} from './js/validation.js?v=import-sets-1';
 import {makeStatusController,shouldClosePopups} from './js/feedback.js?v=view-tabs-1';
 import {BACKGROUND_COLORS,BACKGROUND_PATTERNS,normalizePattern,setCanvasPattern} from './js/board-background.js';
