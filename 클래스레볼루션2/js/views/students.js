@@ -1344,7 +1344,6 @@ function renderSeatingBody(state, activeStudents, scoreMode, root, topFloatingHt
                       ` : `
                         <button type="button" class="group-name-btn" data-select-group="${g.id}" title="클릭하면 모둠원 전체 선택">${escapeHtml(g.name)}</button>
                         <div class="group-footer-right">
-                          <button type="button" class="group-label-flip-hover" data-flip-label="${g.id}" title="${isTopLabel ? '라벨 아래로 이동' : '라벨 위로 이동'}">${isTopLabel ? '▼' : '▲'}</button>
                           <span class="group-total">
                             ${renderGroupTotalHtml(members, scoreMode, state.wbScoreboard, g.id)}
                             <i class="sp-icon sp-sprout-mini" aria-hidden="true"></i>
@@ -1364,8 +1363,11 @@ function renderSeatingBody(state, activeStudents, scoreMode, root, topFloatingHt
                         if (!st) {
                           return `
                             <div class="seat-cell-empty ${seatEditMode && swapSourceStudentId ? 'is-swap-ready' : ''}" data-empty-seat-group="${g.id}" data-empty-seat-index="${slotIdx}">
-                              ${seatEditMode && activeSlotCount > 1 ? `
-                                <button type="button" class="seat-cell-del-btn" data-disable-slot-group="${g.id}" data-disable-slot-index="${slotIdx}" title="이 빈 자리를 삭제해 비사각형(ㄱ자·ㄴ자 등) 모둠 만들기">자리 삭제</button>
+                              ${seatEditMode ? `
+                                <div class="seat-cell-empty-actions">
+                                  <button type="button" class="seat-cell-place-btn" data-place-slot-group="${g.id}" data-place-slot-index="${slotIdx}" title="이 빈 자리에 학생 배치">+ 학생 배치</button>
+                                  <button type="button" class="seat-cell-del-btn" data-disable-slot-group="${g.id}" data-disable-slot-index="${slotIdx}" title="${activeSlotCount > 1 ? '이 빈 자리를 삭제해 비사각형(ㄱ자·ㄴ자 등) 모둠 만들기' : '빈 모둠 삭제'}">자리 삭제</button>
+                                </div>
                               ` : ''}
                             </div>
                           `;
@@ -1719,21 +1721,22 @@ function bindSeatingEvents(root, state, activeStudents) {
     };
   }
 
-  // 모둠 라벨 상·하(위/아래) 수동 전환 (일반·편집 모드 공통)
-  root.querySelectorAll('[data-flip-label]').forEach((btn) => {
-    btn.onpointerdown = (e) => e.stopPropagation();
-    btn.onclick = async (e) => {
-      e.stopPropagation();
-      const gid = btn.dataset.flipLabel;
-      await store.update((s) => {
-        const g = s.groups.find((x) => x.id === gid);
-        if (g) {
-          g.labelSide = g.labelSide === 'top' ? 'bottom' : 'top';
-        }
-      });
-      
-    };
-  });
+  // 모둠 라벨 상·하(위/아래) 수동 전환 (자리 수정 모드 전용)
+  if (seatEditMode) {
+    root.querySelectorAll('[data-flip-label]').forEach((btn) => {
+      btn.onpointerdown = (e) => e.stopPropagation();
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const gid = btn.dataset.flipLabel;
+        await store.update((s) => {
+          const g = s.groups.find((x) => x.id === gid);
+          if (g) {
+            g.labelSide = g.labelSide === 'top' ? 'bottom' : 'top';
+          }
+        });
+      };
+    });
+  }
 
   // 모둠(그룹 박스 여백 · 하단 푸터 · 그룹 이름) 클릭 → 일반 모드: 그룹과 소속 학생 모두 선택/해제
   const toggleGroupSelection = (gid) => {
@@ -1866,13 +1869,43 @@ function bindSeatingEvents(root, state, activeStudents) {
       };
     });
 
-    // 1-B. 빈 자리 '자리 삭제' 버튼 (비사각형 ㄱ자·ㄴ자 모둠 구성) 및 '복원' 버튼
+    // 1-B. 빈 자리 '학생 배치' 버튼 및 '자리 삭제' 버튼 (비사각형 ㄱ자·ㄴ자 모둠 구성) 및 '복원' 버튼
+    root.querySelectorAll('[data-place-slot-group]').forEach((btn) => {
+      btn.onpointerdown = (e) => e.stopPropagation();
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const gid = btn.dataset.placeSlotGroup;
+        const slotIdx = Number(btn.dataset.placeSlotIndex) || 0;
+        if (swapSourceStudentId) {
+          const srcId = swapSourceStudentId;
+          swapSourceStudentId = null;
+          await placeOrInsertStudentAtSlot(srcId, gid, slotIdx, true);
+          return;
+        }
+        openPlaceStudentModal(gid, null, slotIdx);
+      };
+    });
     root.querySelectorAll('[data-disable-slot-group]').forEach((btn) => {
       btn.onpointerdown = (e) => e.stopPropagation();
       btn.onclick = async (e) => {
         e.stopPropagation();
         const gid = btn.dataset.disableSlotGroup;
         const slotIdx = Number(btn.dataset.disableSlotIndex);
+        const curState = store.getState();
+        const curGrp = curState.groups.find((x) => x.id === gid);
+        if (!curGrp) return;
+        const curActive = curState.students.filter((x) => !x.trashed && x.groupId === gid);
+        const curMeasure = measureGroupBox(curGrp, curActive);
+        if (curMeasure.seatMap.has(slotIdx)) return;
+        if (curMeasure.totalSlots - curMeasure.disabledSet.size <= 1) {
+          if (curActive.length === 0 && confirm('모둠의 마지막 빈 자리입니다. 이 빈 모둠을 삭제할까요?')) {
+            swapSourceStudentId = null;
+            await store.update((s) => {
+              s.groups = s.groups.filter((x) => x.id !== gid);
+            });
+          }
+          return;
+        }
         await store.update((s) => {
           const g = s.groups.find((x) => x.id === gid);
           if (!g) return;
@@ -1886,7 +1919,6 @@ function bindSeatingEvents(root, state, activeStudents) {
           g.cols = m.cols;
           g.rows = m.rows;
         });
-        
       };
     });
     root.querySelectorAll('[data-restore-slots]').forEach((btn) => {
@@ -1906,7 +1938,7 @@ function bindSeatingEvents(root, state, activeStudents) {
     root.querySelectorAll('[data-group-box]').forEach((boxEl) => {
       boxEl.onpointerdown = (ev) => {
         if (ev.button !== 0) return;
-        if (ev.target.closest('.seat-slot, .group-mini-btn, .seat-unassign-btn, .group-resize-handle, .group-name-inline-input, .seat-cell-del-btn')) return;
+        if (ev.target.closest('.seat-slot, .group-mini-btn, .seat-unassign-btn, .group-resize-handle, .group-name-inline-input, .seat-cell-del-btn, .seat-cell-place-btn')) return;
         if (swapSourceStudentId && ev.target.closest('.seat-cell-empty')) return;
         const gid = boxEl.dataset.groupBox;
         if (ev.ctrlKey || ev.metaKey) {
@@ -3321,12 +3353,18 @@ async function applyGroupGridResize(groupId, newCols, newRows, opts = {}) {
   });
 }
 
-/** 점선 '+' 카드 클릭 시: 미배치 학생 배치 또는 새 모둠/학생 생성 팝오버 */
-function openPlaceStudentModal(targetGroupId, newGroupCoords) {
+/** 점선 '+' 카드 또는 모둠 빈 자리 '학생 배치' 클릭 시: 미배치/기존 학생 배치 또는 새 모둠/학생 생성 팝오버 */
+function openPlaceStudentModal(targetGroupId, newGroupCoords = null, targetSlotIdx = null) {
   const state = store.getState();
-  const active = state.students.filter((s) => !s.trashed);
-  const unassigned = active.filter((s) => !s.groupId || !state.groups.some((g) => g.id === s.groupId));
+  const active = state.students.filter((s) => !s.trashed).sort((a, b) => a.number - b.number);
+  const groupNameMap = new Map((state.groups || []).map((g) => [g.id, g.name]));
+  const unassigned = active.filter((s) => !s.groupId || !groupNameMap.has(s.groupId));
+  const assignedOthers = targetGroupId
+    ? active.filter((s) => s.groupId && groupNameMap.has(s.groupId) && !(s.groupId === targetGroupId && Number(s.seatIndex) === Number(targetSlotIdx)))
+    : [];
   const isNewGroup = !targetGroupId;
+  const hasExactSlot = Number.isFinite(targetSlotIdx) && targetSlotIdx !== null;
+  const targetGroupName = targetGroupId ? (groupNameMap.get(targetGroupId) || '모둠') : '';
 
   const modalRoot = document.getElementById('modal-root');
   const backdrop = document.createElement('div');
@@ -3334,12 +3372,12 @@ function openPlaceStudentModal(targetGroupId, newGroupCoords) {
   const close = () => backdrop.remove();
 
   backdrop.innerHTML = `
-    <div class="dialog-card" style="width:430px;">
+    <div class="dialog-card" style="width:450px;">
       <div class="dialog-header">
-        <h2>${isNewGroup ? '새 모둠 추가 및 학생 배치' : '이 모둠에 학생 배치'}</h2>
+        <h2>${isNewGroup ? '새 모둠 추가 및 학생 배치' : `${escapeHtml(targetGroupName)} 빈 자리에 학생 배치`}</h2>
         <button type="button" class="dialog-close">&times;</button>
       </div>
-      <div class="dialog-body">
+      <div class="dialog-body" style="max-height:70vh;overflow-y:auto;">
         ${isNewGroup ? `
           <label class="field-label">
             <span>새 모둠 이름</span>
@@ -3355,7 +3393,7 @@ function openPlaceStudentModal(targetGroupId, newGroupCoords) {
           </strong>
           ${unassigned.length === 0 ? `
             <p style="margin:0 0 10px;font-size:12px;color:#8c8476;">
-              미배치 학생이 없습니다. 기존 학생 카드의 × 버튼으로 학생을 뺀 뒤 여기에 배치하거나 새 학생을 추가할 수 있습니다.
+              현재 미배치 학생이 없습니다.${!isNewGroup && assignedOthers.length > 0 ? ' 아래에서 다른 자리에 있는 학생을 바로 옮겨오거나 새 학생을 등록할 수 있습니다.' : ' 기존 학생 카드의 × 버튼으로 학생을 뺀 뒤 여기에 배치하거나 새 학생을 추가할 수 있습니다.'}
             </p>
           ` : `
             <div class="unassigned-popover-list">
@@ -3369,6 +3407,24 @@ function openPlaceStudentModal(targetGroupId, newGroupCoords) {
             </div>
           `}
         </div>
+
+        ${!isNewGroup && assignedOthers.length > 0 ? `
+          <div class="settings-divider" style="margin:12px 0;"></div>
+          <div>
+            <strong style="display:block;font-size:13px;color:#5b5040;margin-bottom:8px;">
+              다른 자리에서 이 빈칸으로 학생 옮겨오기 (${assignedOthers.length}명)
+            </strong>
+            <div class="unassigned-popover-list" style="max-height:190px;">
+              ${assignedOthers.map((s) => `
+                <button type="button" class="unassigned-pick-item" data-pick-unassigned="${s.id}">
+                  <img src="${getStillAvatarUrl(s.avatarId)}" alt="">
+                  <span>${s.number}번 ${escapeHtml(s.name)}</span>
+                  <span style="margin-left:auto;color:#7a6f5d;font-size:12px;font-weight:700;">${escapeHtml(groupNameMap.get(s.groupId) || '')}</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
       </div>
       <div class="dialog-footer" style="justify-content:space-between;">
         <button type="button" class="btn-outline" id="btn-open-new-student">+ 새 학생 등록</button>
@@ -3398,7 +3454,6 @@ function openPlaceStudentModal(targetGroupId, newGroupCoords) {
         }
       }
     });
-    
     close();
   };
 
@@ -3411,8 +3466,8 @@ function openPlaceStudentModal(targetGroupId, newGroupCoords) {
       if (isNewGroup) {
         await createGroupAndMaybePlace(stId);
       } else {
-        await placeOrInsertStudentAtSlot(stId, targetGroupId, 0, false);
-        
+        const slot = hasExactSlot ? Number(targetSlotIdx) : 0;
+        await placeOrInsertStudentAtSlot(stId, targetGroupId, slot, hasExactSlot);
         close();
       }
     };
@@ -3420,12 +3475,12 @@ function openPlaceStudentModal(targetGroupId, newGroupCoords) {
 
   backdrop.querySelector('#btn-open-new-student').onclick = () => {
     close();
-    openStudentEditModal(null, targetGroupId);
+    openStudentEditModal(null, targetGroupId, null, hasExactSlot ? Number(targetSlotIdx) : null);
   };
 }
 
 /** 학생 추가 / 수정 모달 (70종 아바타 선택 + 휴지통 이동) */
-export function openStudentEditModal(studentId = null, defaultGroupId = null, onSaved = null) {
+export function openStudentEditModal(studentId = null, defaultGroupId = null, onSaved = null, preferredSeatIndex = null) {
   const state = store.getState();
   const existing = studentId ? state.students.find((s) => s.id === studentId) : null;
   const active = state.students.filter((s) => !s.trashed);
@@ -3587,7 +3642,11 @@ export function openStudentEditModal(studentId = null, defaultGroupId = null, on
         let idx = 0;
         if (groupId) {
           const used = s.students.filter((x) => !x.trashed && x.groupId === groupId).map((x) => x.seatIndex);
-          while (used.includes(idx)) idx++;
+          if (Number.isFinite(preferredSeatIndex) && preferredSeatIndex !== null && groupId === defaultGroupId && !used.includes(preferredSeatIndex)) {
+            idx = preferredSeatIndex;
+          } else {
+            while (used.includes(idx)) idx++;
+          }
         }
         s.students.push({
           id: uid('st'),
