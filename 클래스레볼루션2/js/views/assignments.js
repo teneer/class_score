@@ -1,6 +1,6 @@
 // 교사용 과제 관리 모듈 (워크시트 배경지·도구제한 · 배경지/답변 분리 실시간 합성 · 문항별 영역 크롭 일괄 채점 · 외부 AI CSV 퀴즈/실시간 퀴즈 · 서버/구글드라이브 연결 설정)
 
-import { store, uid, todayIso, inferIsUserModified } from '../store.js';
+import { store, uid, todayIso, hasRealClassData } from '../store.js';
 import { playSound } from '../audio.js';
 import { applyStudentScoreBatch } from '../score-engine.js';
 import { presentOutcome, showToast, escapeHtml, escapeAttr } from '../effects.js';
@@ -29,6 +29,8 @@ import {
   resolveFirestoreAssetUrl,
   compressImageToDataUrl,
   isCloudConnected,
+  isCloudReadyForPush,
+  setCloudHandshakeDone,
   connectTeacherCloud,
   disconnectCloud,
   syncTeacherStateToCloud,
@@ -142,11 +144,12 @@ async function manualRemoveStudentFromAssignment(assignmentId, student, onRemove
   if (typeof onRemoved === 'function') onRemoved();
 }
 
-/** 교사 상태 변경 시 클라우드 연결되어 있으면 자동 동기화 */
+/** 교사 상태 변경 시 클라우드 초기 핸드셰이크 완료 상태이면 자동 동기화 */
 async function syncIfConnected() {
-  if (!isCloudConnected()) return;
+  if (!isCloudReadyForPush()) return;
   try {
-    await syncTeacherStateToCloud(store.getState());
+    const res = await syncTeacherStateToCloud(store.getState());
+    if (res) await store.markCloudSynced(res.classId, res.rev, res.updatedAt);
   } catch (err) {
     console.warn('[CR2 Assignments] cloud sync failed:', err);
   }
@@ -2216,25 +2219,29 @@ export function openCloudDriveSettingsModal(onUpdated) {
       const classId = await connectTeacherCloud(parsed, inputClassId, {
         onRemoteSubmissions: (grouped) => mergeRemoteSubmissions(grouped),
         onRemoteTeacherState: (remoteData, remoteUpdatedAt) =>
-          store.applyCloudSnapshot(remoteData, { remoteUpdatedAt }),
+          store.applyCloudSnapshot(remoteData, { remoteUpdatedAt, classId }),
       });
       await store.update((s) => {
         s.cloudConfig.firebaseConfig = parsed;
         s.cloudConfig.classId = classId;
         s.cloudConfig.manuallyDisconnected = false;
       }, null, { systemSync: true });
-      // 기존 학급 코드로 접속했을 때 원격 데이터가 이미 존재하면 불러올지 선택 가능
+      // 서버에 기존 실제 데이터가 이미 존재하면 기본으로 불러오도록 안내 (실수로 로컬 데이터로 서버를 덮어쓰는 사고 차단)
       const existingRemote = await pullTeacherStateFromCloud().catch(() => null);
-      if (existingRemote && inputClassId && inputClassId !== cfg.classId) {
-        if (confirm(`서버 학급(${classId})에 저장된 기존 데이터가 있습니다. 서버 데이터를 이 기기로 불러올까요?\n(취소를 누르면 현재 기기 데이터로 서버를 덮어씁니다)`)) {
-          await store.applyCloudSnapshot(existingRemote, { force: true });
+      if (existingRemote && hasRealClassData(existingRemote)) {
+        const localHasReal = hasRealClassData(store.getState());
+        if (!localHasReal || confirm(`서버 학급(${classId})에 저장된 기존 학급 데이터가 있습니다. 서버 데이터를 이 기기로 불러올까요?\n(취소를 누르면 현재 기기 데이터로 서버를 덮어씁니다)`)) {
+          await store.applyCloudSnapshot(existingRemote, { force: true, classId });
+          setCloudHandshakeDone(true, existingRemote.cloudRev || 0);
           showToast({ title: '파이어스토어 서버에서 학급 전체 데이터를 불러왔습니다!', tone: 'plus' });
           close();
           if (typeof onUpdated === 'function') onUpdated();
           return;
         }
       }
-      await syncTeacherStateToCloud(store.getState());
+      setCloudHandshakeDone(true, existingRemote?.cloudRev || 0);
+      const syncRes = await syncTeacherStateToCloud(store.getState());
+      if (syncRes) await store.markCloudSynced(syncRes.classId, syncRes.rev, syncRes.updatedAt);
       showToast({ title: '파이어스토어 서버에 연결 및 동기화되었습니다!', tone: 'plus' });
       close();
       if (typeof onUpdated === 'function') onUpdated();
@@ -2387,46 +2394,93 @@ export async function mergeRemoteSubmissions(grouped) {
   }, null, { systemSync: true });
 }
 
-/** 앱 시작 시 저장된(또는 기본 연결된) Firebase 프로젝트에 자동 복원 및 초기 동기화 */
+/** 앱 시작 시 저장된(또는 기본 연결된) Firebase 프로젝트에 자동 복원 및 초기 동기화 (다른 PC 접속 시 서버 데이터 우선 보호) */
 export async function initTeacherCloudAutoConnect() {
   const cfg = store.getState().cloudConfig;
   if (cfg?.manuallyDisconnected || !cfg?.firebaseConfig || !cfg?.classId) return;
   try {
-    await connectTeacherCloud(cfg.firebaseConfig, cfg.classId, {
+    const classId = await connectTeacherCloud(cfg.firebaseConfig, cfg.classId, {
       onRemoteSubmissions: (grouped) => mergeRemoteSubmissions(grouped),
       onRemoteTeacherState: (remoteData, remoteUpdatedAt) =>
-        store.applyCloudSnapshot(remoteData, { remoteUpdatedAt }),
+        store.applyCloudSnapshot(remoteData, { remoteUpdatedAt, classId: cfg.classId }),
     });
 
     const existingRemote = await pullTeacherStateFromCloud().catch(() => null);
     const curLocal = store.getState();
-    const localMod = Boolean(curLocal?.userModified);
-    const remoteMod = existingRemote ? inferIsUserModified(existingRemote) : false;
-    const localTime = Number(curLocal?.updatedAt || 0);
+    const localHasReal = hasRealClassData(curLocal);
+    const remoteHasReal = existingRemote ? hasRealClassData(existingRemote) : false;
+    const localRev = Math.max(0, Math.trunc(Number(curLocal?.cloudRev || 0)));
+    const remoteRev = Math.max(0, Math.trunc(Number(existingRemote?.cloudRev || 0)));
     const remoteTime = Number(existingRemote?.updatedAt || 0);
+    const sameClassSyncedBefore = Boolean(curLocal?.lastSyncedClassId && curLocal.lastSyncedClassId === classId);
+    const hasOfflineEdits = Boolean(curLocal?.hasUnsyncedLocalEdits);
 
     if (existingRemote) {
-      // 1) 로컬이 테스트용 초기 샘플(!localMod)인데 서버에 교사가 수정한 실제 데이터가 있으면 무조건 서버 데이터를 복원 (절대 로컬 샘플로 서버를 덮어쓰지 않음)
-      if (!localMod && (remoteMod || store.wasFreshlyCreated)) {
-        await store.applyCloudSnapshot(existingRemote, { force: true, remoteUpdatedAt: remoteTime });
+      // 1) 로컬이 초기 테스트 샘플(!localHasReal)이면: 시계·이전 기록과 무관하게 절대 서버를 덮어쓰지 않고 서버 데이터를 우선 복원
+      if (!localHasReal) {
+        if (remoteHasReal || store.wasFreshlyCreated) {
+          await store.applyCloudSnapshot(existingRemote, { force: true, remoteUpdatedAt: remoteTime, classId });
+        } else {
+          await store.markCloudSynced(classId, remoteRev, remoteTime);
+        }
+        store.wasFreshlyCreated = false;
+        setCloudHandshakeDone(true, remoteRev);
+        return;
+      }
+
+      // 2) 로컬은 실제 학급 데이터인데 서버는 초기 테스트 샘플(!remoteHasReal)만 들어 있으면: 로컬의 실제 학급 데이터로 서버 정상화
+      if (localHasReal && !remoteHasReal) {
+        setCloudHandshakeDone(true, remoteRev);
+        const res = await syncTeacherStateToCloud(store.getState());
+        if (res) await store.markCloudSynced(res.classId, res.rev, res.updatedAt);
         store.wasFreshlyCreated = false;
         return;
       }
-      // 2) 양쪽 모두 실제 데이터인데 서버 스냅샷이 더 최신인 경우 서버 데이터를 복원
-      if (remoteMod && remoteTime > localTime) {
-        await store.applyCloudSnapshot(existingRemote, { remoteUpdatedAt: remoteTime });
+
+      // 3) 양쪽 모두 실제 학급 데이터가 있는 경우:
+      //    - 이 PC가 이 학급코드와 처음 동기화하거나(!sameClassSyncedBefore),
+      //    - 이 PC에 미동기화 오프라인 수정이 없거나(!hasOfflineEdits),
+      //    - 서버 리비전이 더 앞서 있으면(remoteRev > localRev) -> 서버 데이터를 우선 보호!
+      const serverIsAhead = remoteRev > localRev;
+      if (!sameClassSyncedBefore || !hasOfflineEdits) {
+        await store.applyCloudSnapshot(existingRemote, { force: true, remoteUpdatedAt: remoteTime, classId });
         store.wasFreshlyCreated = false;
+        setCloudHandshakeDone(true, remoteRev);
         return;
       }
-      // 3) 로컬도 아직 수정되지 않은 초기 샘플이고 서버에도 이미 스냅샷이 존재하면 불필요한 샘플 재업로드 생략
-      if (!localMod) {
-        store.wasFreshlyCreated = false;
-        return;
+
+      if (serverIsAhead) {
+        const remoteCount = Array.isArray(existingRemote.students)
+          ? existingRemote.students.filter((s) => !s.trashed).length
+          : 0;
+        const useServer = confirm(
+          `다른 컴퓨터에서 저장한 최신 학급 데이터(학생 ${remoteCount}명)가 서버에 있습니다.\n` +
+          `[확인] 서버의 최신 데이터 불러오기 (권장)\n` +
+          `[취소] 이 컴퓨터의 데이터로 서버 덮어쓰기`
+        );
+        if (useServer) {
+          await store.applyCloudSnapshot(existingRemote, { force: true, remoteUpdatedAt: remoteTime, classId });
+          store.wasFreshlyCreated = false;
+          setCloudHandshakeDone(true, remoteRev);
+          return;
+        }
       }
+
+      // 이 PC에서 오프라인으로 수정했고 서버가 변하지 않았거나 교사가 명시적으로 현재 PC 데이터를 선택한 경우만 업로드
+      setCloudHandshakeDone(true, remoteRev);
+      const res = await syncTeacherStateToCloud(store.getState());
+      if (res) await store.markCloudSynced(res.classId, res.rev, res.updatedAt);
+      store.wasFreshlyCreated = false;
+      return;
     }
 
-    // 로컬에서 교사가 수정한 최신 데이터(localMod === true)가 있거나 서버가 완전히 비어 있을 때만 서버로 동기화
-    await syncTeacherStateToCloud(store.getState());
+    // 서버가 완전히 비어 있을 때: 실제 학급 데이터가 있을 때만 초기 업로드 (초기 테스트 샘플은 빈 서버에 선업로드하지 않음)
+    setCloudHandshakeDone(true, 0);
+    if (localHasReal) {
+      const res = await syncTeacherStateToCloud(store.getState());
+      if (res) await store.markCloudSynced(res.classId, res.rev, res.updatedAt);
+    }
+    store.wasFreshlyCreated = false;
   } catch (err) {
     console.warn('[CR2 Cloud] auto-connect skipped:', err);
   }

@@ -249,11 +249,29 @@ function resolvePersistentClientTag() {
 const LOCAL_CLIENT_TAG = resolvePersistentClientTag();
 let inFlightTeacherSyncCount = 0;
 let pendingLocalMutationAt = 0;
+let initialHandshakeDone = false;
+let lastKnownServerRev = 0;
 const resolvedAssetBlobUrls = new Map();
 
 /** 로컬 상태 변경이 발생했음을 즉시 기록해 업로드 완료 전 구버전 원격 스냅샷 역전 덮어쓰기를 차단 */
 export function markLocalTeacherMutation(updatedAt = Date.now()) {
   pendingLocalMutationAt = Math.max(pendingLocalMutationAt, Number(updatedAt) || Date.now());
+}
+
+/** 초기 서버 핸드셰이크(서버 데이터 우선 확인) 완료 여부 제어 — 완료 전에는 절대 자동 푸시 금지 */
+export function setCloudHandshakeDone(done, serverRev = 0) {
+  initialHandshakeDone = Boolean(done);
+  if (Number.isFinite(Number(serverRev)) && Number(serverRev) > 0) {
+    lastKnownServerRev = Math.max(lastKnownServerRev, Math.trunc(Number(serverRev)));
+  }
+}
+
+export function isCloudReadyForPush() {
+  return Boolean(fbRuntime && fbRuntime.db && fbRuntime.classId && initialHandshakeDone);
+}
+
+export function getLastKnownServerRev() {
+  return lastKnownServerRev;
 }
 
 async function loadFirebaseRuntime(config, appSuffix = 'teacher') {
@@ -289,6 +307,8 @@ export function getCloudInfo() {
 }
 
 export function disconnectCloud() {
+  initialHandshakeDone = false;
+  lastKnownServerRev = 0;
   if (fbRuntime?.unsubs) {
     for (const u of fbRuntime.unsubs) {
       try { u(); } catch {}
@@ -551,9 +571,10 @@ export async function connectTeacherCloud(firebaseConfig, classId, { onRemoteSub
 
 /** 교사 전체 학급 상태(모든 설정·자리배치·이력·체크표·도구·과제·사이버방)를 Firestore에 동기화 */
 export async function syncTeacherStateToCloud(state) {
-  if (!isCloudConnected() || !state) return;
+  if (!isCloudReadyForPush() || !state) return null;
   const { fs, db, classId } = fbRuntime;
   const now = Math.max(Date.now(), Number(state.updatedAt) || 0);
+  const nextRev = Math.max(lastKnownServerRev, Math.trunc(Number(state.cloudRev) || 0)) + 1;
   pendingLocalMutationAt = Math.max(pendingLocalMutationAt, now);
   inFlightTeacherSyncCount++;
   try {
@@ -625,6 +646,7 @@ export async function syncTeacherStateToCloud(state) {
   const snapshotCopy = {
     schemaVersion: state.schemaVersion || 1,
     updatedAt: now,
+    cloudRev: nextRev,
     userModified: Boolean(state.userModified),
     classInfo: state.classInfo,
     uiPrefs: state.uiPrefs,
@@ -665,6 +687,8 @@ export async function syncTeacherStateToCloud(state) {
       updatedAt: now,
     });
   }
+  lastKnownServerRev = Math.max(lastKnownServerRev, nextRev);
+  return { classId, rev: nextRev, updatedAt: now };
   } finally {
     inFlightTeacherSyncCount = Math.max(0, inFlightTeacherSyncCount - 1);
   }
@@ -690,8 +714,14 @@ export async function pullTeacherStateFromCloud() {
   }
   if (!jsonStr) return null;
   const parsed = JSON.parse(jsonStr);
-  if (parsed && typeof parsed === 'object' && !parsed.updatedAt && data.updatedAt) {
-    parsed.updatedAt = Number(data.updatedAt) || 0;
+  if (parsed && typeof parsed === 'object') {
+    if (!parsed.updatedAt && data.updatedAt) {
+      parsed.updatedAt = Number(data.updatedAt) || 0;
+    }
+    const rRev = Math.max(0, Math.trunc(Number(parsed.cloudRev || 0)));
+    if (rRev > lastKnownServerRev) {
+      lastKnownServerRev = rRev;
+    }
   }
   return parsed;
 }

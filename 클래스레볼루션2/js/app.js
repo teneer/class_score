@@ -10,7 +10,7 @@ import { renderPickerView, renderTimerView, setPickerSubTool } from './views/too
 import { renderBulkScoreView, setBulkScoreTab } from './views/bulk-score.js';
 import { renderAssignmentsView, initTeacherCloudAutoConnect, openCloudDriveSettingsModal } from './views/assignments.js';
 import { renderCyberView } from './views/cyber.js';
-import { isCloudConnected, syncTeacherStateToCloud, markLocalTeacherMutation } from './cloud-sync.js';
+import { isCloudConnected, isCloudReadyForPush, syncTeacherStateToCloud, markLocalTeacherMutation } from './cloud-sync.js';
 import { openExternalWhiteboard, initWhiteboardScoreBridge } from './whiteboard-bridge.js';
 
 const LAST_MODE_STORAGE_KEY = 'class123_last_mode';
@@ -146,26 +146,30 @@ async function bootstrap() {
     }, null, { systemSync: true });
   });
 
-  // 상태 변경 구독 (파이어스토어 연결 시 전체 학급 데이터 실시간 동기화 — 원격 반영 중 루프 방지)
+  // 상태 변경 구독 (파이어스토어 초기 핸드셰이크 완료 후 실제 교사 편집 시에만 실시간 동기화 — 원격 반영·시스템 동기화 루프 완전 차단)
   let cloudSyncDebounce = null;
   let pendingCloudFlush = false;
   const flushCloudSyncNow = () => {
-    if (!pendingCloudFlush || !isCloudConnected() || store.isApplyingCloud) return;
+    if (!pendingCloudFlush || !isCloudReadyForPush() || store.isApplyingCloud || store.isSystemSyncing) return;
     clearTimeout(cloudSyncDebounce);
     cloudSyncDebounce = null;
     pendingCloudFlush = false;
-    syncTeacherStateToCloud(store.getState()).catch((err) => {
-      console.warn('[CR2 Cloud] sync failed:', err);
-    });
+    syncTeacherStateToCloud(store.getState())
+      .then((res) => {
+        if (res) store.markCloudSynced(res.classId, res.rev, res.updatedAt).catch(() => {});
+      })
+      .catch((err) => {
+        console.warn('[CR2 Cloud] sync failed:', err);
+      });
   };
 
   store.subscribe(() => {
     renderChrome();
     renderCurrentView();
-    if (!store.isApplyingCloud) {
+    if (!store.isApplyingCloud && !store.isSystemSyncing) {
       const latest = store.getState();
       markLocalTeacherMutation(latest?.updatedAt || Date.now());
-      if (isCloudConnected()) {
+      if (isCloudReadyForPush()) {
         pendingCloudFlush = true;
         clearTimeout(cloudSyncDebounce);
         cloudSyncDebounce = setTimeout(flushCloudSyncNow, 300);
@@ -337,7 +341,7 @@ async function bootstrap() {
           s.cyberRoom.coins[sid] = Math.max(0, Math.floor(info.coinsAfter));
         }
       }
-    });
+    }, null, { systemSync: true });
   });
 
   // 모달 드래그 바깥 클릭 오동작 방지

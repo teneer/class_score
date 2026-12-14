@@ -43,10 +43,9 @@ const SAMPLE_DEFAULT_NAMES = [
   '안채원', '송유준', '전소율', '홍지호',
 ];
 
-/** 저장된 상태가 초기 테스트 샘플 그대로인지 실제 교사가 수정한 데이터인지 판별 */
-export function inferIsUserModified(data) {
+/** 저장된 상태가 초기 테스트 샘플(가상 학생 20명 + 그룹 1~5) 그대로인지, 교사가 실제로 수정한 학급 데이터인지 내용 기반으로 엄격 판별 */
+export function hasRealClassData(data) {
   if (!data || typeof data !== 'object') return false;
-  if (typeof data.userModified === 'boolean') return data.userModified;
   const sts = Array.isArray(data.students) ? data.students : [];
   const grps = Array.isArray(data.groups) ? data.groups : [];
   if (Array.isArray(data.assignments) && data.assignments.length > 0) return true;
@@ -62,6 +61,15 @@ export function inferIsUserModified(data) {
       return true;
     }
   }
+  if (Array.isArray(data.history) && data.history.length > 1) return true;
+  if (data.classInfo?.name && data.classInfo.name !== '우리반 5기') return true;
+  return false;
+}
+
+/** 저장된 상태가 초기 테스트 샘플 그대로인지 실제 교사가 수정한 데이터인지 판별 */
+export function inferIsUserModified(data) {
+  if (!data || typeof data !== 'object') return false;
+  if (hasRealClassData(data)) return true;
   return false;
 }
 
@@ -125,6 +133,9 @@ export function createDefaultState() {
   return {
     schemaVersion: 1,
     updatedAt: 0,
+    cloudRev: 0,
+    lastSyncedClassId: '',
+    hasUnsyncedLocalEdits: false,
     userModified: false,
     classInfo: {
       name: '우리반 5기',
@@ -268,6 +279,7 @@ class AppStore {
     this.state = null;
     this.wasFreshlyCreated = false;
     this.isApplyingCloud = false;
+    this.isSystemSyncing = false;
     this.listeners = new Set();
     this.syncListeners = new Set();
     this.channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(CHANNEL_NAME) : null;
@@ -354,6 +366,9 @@ class AppStore {
       ...def,
       ...data,
       updatedAt: Number(data.updatedAt) || 0,
+      cloudRev: Math.max(0, Math.trunc(Number(data.cloudRev) || 0)),
+      lastSyncedClassId: typeof data.lastSyncedClassId === 'string' ? data.lastSyncedClassId : '',
+      hasUnsyncedLocalEdits: Boolean(data.hasUnsyncedLocalEdits),
       userModified: inferIsUserModified(data),
       students,
       classInfo: { ...def.classInfo, ...(data.classInfo || {}) },
@@ -506,10 +521,20 @@ class AppStore {
     if (!systemSync) {
       const prevTime = Number(this.state.updatedAt) || 0;
       this.state.updatedAt = Math.max(Date.now(), prevTime + 1);
-      this.state.userModified = true;
+      this.state.userModified = hasRealClassData(this.state);
+      this.state.hasUnsyncedLocalEdits = true;
     }
     await this._writeDB(this.state);
-    this._emit();
+    if (systemSync) {
+      this.isSystemSyncing = true;
+      try {
+        this._emit();
+      } finally {
+        this.isSystemSyncing = false;
+      }
+    } else {
+      this._emit();
+    }
     if (this.channel) {
       this.channel.postMessage({
         tabId: TAB_ID,
@@ -518,6 +543,20 @@ class AppStore {
       });
     }
     return result;
+  }
+
+  /** 서버 업로드/복원 완료 후 리비전 및 동기화 상태 메타데이터만 조용히 기록 (재업로드 루프 방지) */
+  async markCloudSynced(classId, rev, updatedAt = 0) {
+    if (!this.state) return;
+    if (classId) this.state.lastSyncedClassId = String(classId);
+    if (Number.isFinite(Number(rev)) && Number(rev) > 0) {
+      this.state.cloudRev = Math.max(Number(this.state.cloudRev || 0), Math.trunc(Number(rev)));
+    }
+    if (Number.isFinite(Number(updatedAt)) && Number(updatedAt) > 0) {
+      this.state.updatedAt = Math.max(Number(this.state.updatedAt || 0), Number(updatedAt));
+    }
+    this.state.hasUnsyncedLocalEdits = false;
+    await this._writeDB(this.state);
   }
 
   _emit() {
@@ -568,6 +607,7 @@ class AppStore {
     this.state = this._ensureShape({
       ...payload,
       userModified: true,
+      hasUnsyncedLocalEdits: true,
       updatedAt: Math.max(Date.now(), (Number(this.state?.updatedAt) || 0) + 1),
     });
     await this._writeDB(this.state);
@@ -578,32 +618,42 @@ class AppStore {
   }
 
   /** Firestore 원격 교사 스냅샷을 로컬 상태에 안전 반영 (구버전/샘플 역전 덮어쓰기 차단 + cloudConfig · submissions 보존) */
-  async applyCloudSnapshot(remoteData, { force = false, remoteUpdatedAt = 0 } = {}) {
+  async applyCloudSnapshot(remoteData, { force = false, remoteUpdatedAt = 0, classId = '' } = {}) {
     if (!remoteData || typeof remoteData !== 'object') return false;
-    const localMod = Boolean(this.state?.userModified);
-    const remoteMod = inferIsUserModified(remoteData);
+    const localHasReal = hasRealClassData(this.state);
+    const remoteHasReal = hasRealClassData(remoteData);
+    const localRev = Math.max(0, Math.trunc(Number(this.state?.cloudRev || 0)));
+    const remoteRev = Math.max(0, Math.trunc(Number(remoteData.cloudRev || 0)));
     const localTime = Number(this.state?.updatedAt || 0);
     const rTime = Math.max(Number(remoteData.updatedAt || 0), Number(remoteUpdatedAt || 0));
 
     if (!force) {
       // 1) 로컬은 교사가 수정한 실제 학급인데 원격이 초기 샘플이면 절대 덮어쓰지 않음
-      if (localMod && !remoteMod) {
+      if (localHasReal && !remoteHasReal) {
         return false;
       }
-      // 2) 로컬 수정 시각이 원격 스냅샷보다 더 최신이면 구버전 원격 스냅샷 무시
-      if (localTime > 0 && rTime > 0 && rTime < localTime) {
+      // 2) 리비전 번호(cloudRev)가 양쪽에 모두 있으면 시계 차이와 무관하게 리비전 우선 비교
+      if (remoteRev > 0 && localRev > 0 && remoteRev < localRev) {
+        return false;
+      }
+      // 3) 구버전 스냅샷(cloudRev 미기록)은 타임스탬프 비교로 역전 방지
+      if (remoteRev === 0 && localTime > 0 && rTime > 0 && rTime < localTime) {
         return false;
       }
     }
 
     const preservedCloud = this.state?.cloudConfig ? { ...this.state.cloudConfig } : null;
     const preservedSubs = this.state?.submissions ? { ...this.state.submissions } : {};
+    const resolvedClassId = classId || preservedCloud?.classId || '';
     this.isApplyingCloud = true;
     try {
       this.state = this._ensureShape({
         ...remoteData,
         updatedAt: rTime || localTime,
-        userModified: remoteMod,
+        cloudRev: Math.max(remoteRev, 0),
+        lastSyncedClassId: resolvedClassId,
+        hasUnsyncedLocalEdits: false,
+        userModified: remoteHasReal,
         cloudConfig: preservedCloud || remoteData.cloudConfig,
         submissions: { ...(remoteData.submissions || {}), ...preservedSubs },
       });
@@ -619,9 +669,15 @@ class AppStore {
   }
 
   async resetToDemo() {
+    const prevCloud = this.state?.cloudConfig ? { ...this.state.cloudConfig } : null;
+    const prevRev = Math.max(0, Math.trunc(Number(this.state?.cloudRev || 0)));
     const fresh = createDefaultState();
     fresh.updatedAt = Date.now();
-    fresh.userModified = true;
+    fresh.cloudRev = prevRev;
+    fresh.lastSyncedClassId = prevCloud?.classId || '';
+    fresh.hasUnsyncedLocalEdits = true;
+    fresh.userModified = false;
+    if (prevCloud) fresh.cloudConfig = prevCloud;
     this.state = fresh;
     await this._writeDB(this.state);
     this._emit();
