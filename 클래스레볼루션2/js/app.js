@@ -96,16 +96,42 @@ function renderCurrentView() {
   else if (currentMode === 'cyber') renderCyberView(container);
 }
 
-function triggerBackupDownload() {
+function triggerBackupDownload(filenamePrefix = 'class123-backup') {
   const json = store.exportBackupJson();
   const blob = new Blob([json], { type: 'application/json' });
   const a = document.createElement('a');
   const stamp = new Date().toISOString().slice(0, 10);
   a.href = URL.createObjectURL(blob);
-  a.download = `class123-backup-${stamp}.json`;
+  a.download = `${filenamePrefix}-${stamp}.json`;
   a.click();
   URL.revokeObjectURL(a.href);
   showToast({ title: 'JSON 백업 파일을 다운로드했습니다.', tone: 'plus' });
+}
+
+/** 오프라인 상태 알림 배너 표시/숨김 */
+function ensureOfflineBanner() {
+  let banner = document.getElementById('offline-status-banner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'offline-status-banner';
+    banner.className = 'offline-status-banner';
+    banner.setAttribute('role', 'status');
+    banner.hidden = true;
+    banner.innerHTML = `
+      <span class="offline-banner-text">
+        📡 <strong>오프라인 상태</strong> — 변경사항이 이 기기에만 임시 저장 중입니다. 온라인 재연결 시 서버와 다르면 백업 안내가 표시됩니다.
+      </span>
+      <button type="button" class="offline-banner-btn" id="btn-offline-quick-backup">💾 JSON 백업</button>
+    `;
+    document.body.appendChild(banner);
+    banner.querySelector('#btn-offline-quick-backup').onclick = () => triggerBackupDownload('class123-offline-backup');
+  }
+  return banner;
+}
+
+function setOfflineBannerVisible(isOffline) {
+  const banner = ensureOfflineBanner();
+  banner.hidden = !isOffline;
 }
 
 function openSettingsDialog() {
@@ -154,12 +180,22 @@ async function bootstrap() {
     clearTimeout(cloudSyncDebounce);
     cloudSyncDebounce = null;
     pendingCloudFlush = false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      store.markEditedWhileOffline().catch(() => {});
+      setOfflineBannerVisible(true);
+      return;
+    }
     syncTeacherStateToCloud(store.getState())
       .then((res) => {
-        if (res) store.markCloudSynced(res.classId, res.rev, res.updatedAt).catch(() => {});
+        if (res) {
+          store.markCloudSynced(res.classId, res.rev, res.updatedAt).catch(() => {});
+          setOfflineBannerVisible(false);
+        }
       })
       .catch((err) => {
         console.warn('[CR2 Cloud] sync failed:', err);
+        store.markEditedWhileOffline().catch(() => {});
+        setOfflineBannerVisible(true);
       });
   };
 
@@ -169,6 +205,11 @@ async function bootstrap() {
     if (!store.isApplyingCloud && !store.isSystemSyncing) {
       const latest = store.getState();
       markLocalTeacherMutation(latest?.updatedAt || Date.now());
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        store.markEditedWhileOffline().catch(() => {});
+        setOfflineBannerVisible(true);
+        return;
+      }
       if (isCloudReadyForPush()) {
         pendingCloudFlush = true;
         clearTimeout(cloudSyncDebounce);
@@ -176,6 +217,25 @@ async function bootstrap() {
       }
     }
   });
+
+  window.addEventListener('offline', () => {
+    setOfflineBannerVisible(true);
+    showToast({ title: '📡 오프라인 상태입니다. 변경사항은 이 기기에 임시 저장됩니다.', tone: 'minus' });
+  });
+  window.addEventListener('online', () => {
+    setOfflineBannerVisible(false);
+    showToast({ title: '🌐 온라인에 다시 연결되었습니다. 서버와 동기화를 확인합니다...', tone: 'plus' });
+    initTeacherCloudAutoConnect();
+  });
+  window.addEventListener('class123:cloud-offline', (ev) => {
+    setOfflineBannerVisible(Boolean(ev.detail?.offline));
+  });
+  window.addEventListener('class123:trigger-json-backup', (ev) => {
+    triggerBackupDownload(ev.detail?.prefix || 'class123-offline-backup');
+  });
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    setOfflineBannerVisible(true);
+  }
 
   window.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushCloudSyncNow();

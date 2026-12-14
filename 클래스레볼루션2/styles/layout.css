@@ -488,3 +488,48 @@ body.is-whiteboard-fullscreen .fx-stage {
 .curtain-same-spot-btn:hover .sp-eye-closed {
   filter: brightness(0);
 }
+
+/* 오프라인 상태 상단 알림 배너 */
+.offline-status-banner {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1800;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(94vw, 760px);
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: #3b2608;
+  color: #fff6dc;
+  border: 1.5px solid #f5b942;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.offline-status-banner[hidden] {
+  display: none !important;
+}
+.offline-banner-text {
+  line-height: 1.35;
+}
+.offline-banner-btn {
+  flex: none;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: #ffdd4a;
+  color: #2b1d04;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+.offline-banner-btn:hover {
+  background: #ffe97d;
+}

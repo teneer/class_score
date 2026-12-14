@@ -136,6 +136,7 @@ export function createDefaultState() {
     cloudRev: 0,
     lastSyncedClassId: '',
     hasUnsyncedLocalEdits: false,
+    editedWhileOffline: false,
     userModified: false,
     classInfo: {
       name: '우리반 5기',
@@ -369,6 +370,7 @@ class AppStore {
       cloudRev: Math.max(0, Math.trunc(Number(data.cloudRev) || 0)),
       lastSyncedClassId: typeof data.lastSyncedClassId === 'string' ? data.lastSyncedClassId : '',
       hasUnsyncedLocalEdits: Boolean(data.hasUnsyncedLocalEdits),
+      editedWhileOffline: Boolean(data.editedWhileOffline),
       userModified: inferIsUserModified(data),
       students,
       classInfo: { ...def.classInfo, ...(data.classInfo || {}) },
@@ -523,6 +525,9 @@ class AppStore {
       this.state.updatedAt = Math.max(Date.now(), prevTime + 1);
       this.state.userModified = hasRealClassData(this.state);
       this.state.hasUnsyncedLocalEdits = true;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        this.state.editedWhileOffline = true;
+      }
     }
     await this._writeDB(this.state);
     if (systemSync) {
@@ -556,6 +561,15 @@ class AppStore {
       this.state.updatedAt = Math.max(Number(this.state.updatedAt || 0), Number(updatedAt));
     }
     this.state.hasUnsyncedLocalEdits = false;
+    this.state.editedWhileOffline = false;
+    await this._writeDB(this.state);
+  }
+
+  /** 오프라인/네트워크 오류 상태에서 편집이 발생했음을 기록 (재연결 시 충돌·백업 안내용) */
+  async markEditedWhileOffline() {
+    if (!this.state) return;
+    this.state.editedWhileOffline = true;
+    this.state.hasUnsyncedLocalEdits = true;
     await this._writeDB(this.state);
   }
 
@@ -653,6 +667,7 @@ class AppStore {
         cloudRev: Math.max(remoteRev, 0),
         lastSyncedClassId: resolvedClassId,
         hasUnsyncedLocalEdits: false,
+        editedWhileOffline: false,
         userModified: remoteHasReal,
         cloudConfig: preservedCloud || remoteData.cloudConfig,
         submissions: { ...(remoteData.submissions || {}), ...preservedSubs },

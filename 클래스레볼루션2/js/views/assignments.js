@@ -2226,23 +2226,22 @@ export function openCloudDriveSettingsModal(onUpdated) {
         s.cloudConfig.classId = classId;
         s.cloudConfig.manuallyDisconnected = false;
       }, null, { systemSync: true });
-      // 서버에 기존 실제 데이터가 이미 존재하면 기본으로 불러오도록 안내 (실수로 로컬 데이터로 서버를 덮어쓰는 사고 차단)
+      // 서버 우선(Server-First): 서버에 학급 데이터가 이미 있으면 무조건 서버 데이터를 내려받아 복원
       const existingRemote = await pullTeacherStateFromCloud().catch(() => null);
-      if (existingRemote && hasRealClassData(existingRemote)) {
-        const localHasReal = hasRealClassData(store.getState());
-        if (!localHasReal || confirm(`서버 학급(${classId})에 저장된 기존 학급 데이터가 있습니다. 서버 데이터를 이 기기로 불러올까요?\n(취소를 누르면 현재 기기 데이터로 서버를 덮어씁니다)`)) {
-          await store.applyCloudSnapshot(existingRemote, { force: true, classId });
-          setCloudHandshakeDone(true, existingRemote.cloudRev || 0);
-          showToast({ title: '파이어스토어 서버에서 학급 전체 데이터를 불러왔습니다!', tone: 'plus' });
-          close();
-          if (typeof onUpdated === 'function') onUpdated();
-          return;
-        }
+      if (existingRemote) {
+        await store.applyCloudSnapshot(existingRemote, { force: true, remoteUpdatedAt: Number(existingRemote.updatedAt || 0), classId });
+        setCloudHandshakeDone(true, existingRemote.cloudRev || 0);
+        showToast({ title: '파이어스토어 서버의 최신 학급 데이터를 불러왔습니다!', tone: 'plus' });
+        close();
+        if (typeof onUpdated === 'function') onUpdated();
+        return;
       }
-      setCloudHandshakeDone(true, existingRemote?.cloudRev || 0);
-      const syncRes = await syncTeacherStateToCloud(store.getState());
-      if (syncRes) await store.markCloudSynced(syncRes.classId, syncRes.rev, syncRes.updatedAt);
-      showToast({ title: '파이어스토어 서버에 연결 및 동기화되었습니다!', tone: 'plus' });
+      setCloudHandshakeDone(true, 0);
+      if (hasRealClassData(store.getState())) {
+        const syncRes = await syncTeacherStateToCloud(store.getState());
+        if (syncRes) await store.markCloudSynced(syncRes.classId, syncRes.rev, syncRes.updatedAt);
+      }
+      showToast({ title: '파이어스토어 서버에 연결되었습니다!', tone: 'plus' });
       close();
       if (typeof onUpdated === 'function') onUpdated();
     } catch (err) {
@@ -2394,10 +2393,93 @@ export async function mergeRemoteSubmissions(grouped) {
   }, null, { systemSync: true });
 }
 
-/** 앱 시작 시 저장된(또는 기본 연결된) Firebase 프로젝트에 자동 복원 및 초기 동기화 (다른 PC 접속 시 서버 데이터 우선 보호) */
+/** 오프라인 수정 기록과 서버 데이터가 충돌할 때 JSON 백업 안내 및 선택 모달 */
+function openOfflineConflictModal({ localState, remoteState, classId, onChooseServer, onChooseLocal }) {
+  const existingModal = document.getElementById('offline-conflict-modal');
+  if (existingModal) existingModal.remove();
+
+  const modalRoot = document.getElementById('modal-root') || document.body;
+  const backdrop = document.createElement('div');
+  backdrop.id = 'offline-conflict-modal';
+  backdrop.className = 'modal-backdrop';
+
+  const localStudents = (localState?.students || []).filter((s) => !s.trashed).length;
+  const remoteStudents = (remoteState?.students || []).filter((s) => !s.trashed).length;
+  const localGroups = (localState?.groups || []).length;
+  const remoteGroups = (remoteState?.groups || []).length;
+  const localTimeTxt = localState?.updatedAt ? new Date(localState.updatedAt).toLocaleString('ko-KR') : '기록 없음';
+  const remoteTimeTxt = remoteState?.updatedAt ? new Date(remoteState.updatedAt).toLocaleString('ko-KR') : '기록 없음';
+
+  backdrop.innerHTML = `
+    <div class="dialog-card" style="width:min(94vw, 520px);">
+      <div class="dialog-header">
+        <h2>⚠️ 오프라인 작업 충돌 · 백업 안내</h2>
+      </div>
+      <div class="dialog-body" style="display:flex;flex-direction:column;gap:12px;">
+        <p style="margin:0;font-size:13.5px;line-height:1.55;color:#4a4134;">
+          오프라인 상태에서 수정한 로컬 데이터가 서버(<code>${escapeHtml(classId)}</code>)의 데이터와 다릅니다.<br>
+          <strong>작업 내용이 사라지지 않도록 먼저 JSON 백업 파일을 저장</strong>한 뒤 적용할 데이터를 선택해 주세요.
+        </p>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div style="padding:10px 12px;border-radius:10px;background:#eef6ff;border:1.5px solid #9cc8f5;">
+            <strong style="display:block;font-size:13px;color:#145ea8;margin-bottom:4px;">☁️ 서버 최신 데이터</strong>
+            <div style="font-size:12.5px;color:#3b4958;line-height:1.5;">
+              학생 ${remoteStudents}명 · 모둠 ${remoteGroups}개<br>
+              저장 시각: ${escapeHtml(remoteTimeTxt)}
+            </div>
+          </div>
+          <div style="padding:10px 12px;border-radius:10px;background:#fff8eb;border:1.5px solid #f0c97a;">
+            <strong style="display:block;font-size:13px;color:#9a5d00;margin-bottom:4px;">💻 이 기기 오프라인 작업</strong>
+            <div style="font-size:12.5px;color:#5a4d36;line-height:1.5;">
+              학생 ${localStudents}명 · 모둠 ${localGroups}개<br>
+              수정 시각: ${escapeHtml(localTimeTxt)}
+            </div>
+          </div>
+        </div>
+        <button type="button" class="btn-outline" id="btn-conflict-backup-json" style="width:100%;justify-content:center;font-weight:800;border-color:#2b8be0;color:#145ea8;background:#f4f9ff;">
+          💾 먼저 이 기기 오프라인 작업 JSON 백업 다운로드
+        </button>
+        <div id="conflict-backup-done" style="display:none;font-size:12px;font-weight:700;color:#1c7c4d;text-align:center;">
+          ✓ 오프라인 작업 JSON 백업 파일을 저장했습니다. 이제 아래에서 동기화 방향을 선택하세요.
+        </div>
+      </div>
+      <div class="dialog-footer" style="justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <button type="button" class="btn-outline" id="btn-conflict-use-local" style="color:#a8223b;border-color:#eb99a8;">이 기기 작업으로 서버 덮어쓰기</button>
+        <button type="button" class="btn-yellow" id="btn-conflict-use-server">☁️ 서버 최신 데이터 불러오기 (권장)</button>
+      </div>
+    </div>
+  `;
+
+  modalRoot.appendChild(backdrop);
+
+  backdrop.querySelector('#btn-conflict-backup-json').onclick = () => {
+    window.dispatchEvent(new CustomEvent('class123:trigger-json-backup', { detail: { prefix: 'class123-offline-backup' } }));
+    const doneEl = backdrop.querySelector('#conflict-backup-done');
+    if (doneEl) doneEl.style.display = 'block';
+  };
+  backdrop.querySelector('#btn-conflict-use-server').onclick = async () => {
+    backdrop.remove();
+    if (typeof onChooseServer === 'function') await onChooseServer();
+  };
+  backdrop.querySelector('#btn-conflict-use-local').onclick = async () => {
+    if (!confirm('서버의 기존 데이터를 이 기기의 오프라인 작업으로 덮어쓸까요? (먼저 JSON 백업을 권장합니다)')) return;
+    backdrop.remove();
+    if (typeof onChooseLocal === 'function') await onChooseLocal();
+  };
+}
+
+/**
+ * 앱 시작 시 파이어스토어 자동 연결 — 무조건 서버 우선(Server-First) + 오프라인 알림 및 충돌 시 백업 안내
+ * - 평소 온라인 접속 시: 서버에 데이터가 있으면 로컬 상태와 무관하게 무조건 100% 서버 데이터를 내려받아 복원
+ * - 오프라인 상태에서 수정한 기록(editedWhileOffline)이 남아 있을 때만: 자동 덮어쓰기 대신 JSON 백업 안내·선택 모달 표시
+ */
 export async function initTeacherCloudAutoConnect() {
   const cfg = store.getState().cloudConfig;
   if (cfg?.manuallyDisconnected || !cfg?.firebaseConfig || !cfg?.classId) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    window.dispatchEvent(new CustomEvent('class123:cloud-offline', { detail: { offline: true } }));
+    return;
+  }
   try {
     const classId = await connectTeacherCloud(cfg.firebaseConfig, cfg.classId, {
       onRemoteSubmissions: (grouped) => mergeRemoteSubmissions(grouped),
@@ -2406,82 +2488,47 @@ export async function initTeacherCloudAutoConnect() {
     });
 
     const existingRemote = await pullTeacherStateFromCloud().catch(() => null);
-    const curLocal = store.getState();
-    const localHasReal = hasRealClassData(curLocal);
-    const remoteHasReal = existingRemote ? hasRealClassData(existingRemote) : false;
-    const localRev = Math.max(0, Math.trunc(Number(curLocal?.cloudRev || 0)));
-    const remoteRev = Math.max(0, Math.trunc(Number(existingRemote?.cloudRev || 0)));
-    const remoteTime = Number(existingRemote?.updatedAt || 0);
-    const sameClassSyncedBefore = Boolean(curLocal?.lastSyncedClassId && curLocal.lastSyncedClassId === classId);
-    const hasOfflineEdits = Boolean(curLocal?.hasUnsyncedLocalEdits);
+    window.dispatchEvent(new CustomEvent('class123:cloud-offline', { detail: { offline: false } }));
 
     if (existingRemote) {
-      // 1) 로컬이 초기 테스트 샘플(!localHasReal)이면: 시계·이전 기록과 무관하게 절대 서버를 덮어쓰지 않고 서버 데이터를 우선 복원
-      if (!localHasReal) {
-        if (remoteHasReal || store.wasFreshlyCreated) {
-          await store.applyCloudSnapshot(existingRemote, { force: true, remoteUpdatedAt: remoteTime, classId });
-        } else {
-          await store.markCloudSynced(classId, remoteRev, remoteTime);
-        }
-        store.wasFreshlyCreated = false;
-        setCloudHandshakeDone(true, remoteRev);
+      const curLocal = store.getState();
+      const remoteRev = Math.max(0, Math.trunc(Number(existingRemote.cloudRev || 0)));
+      const remoteTime = Number(existingRemote.updatedAt || 0);
+
+      // 오프라인에서 직접 수정한 기록이 있는 경우에만 백업 안내 + 충돌 해결 모달 표시
+      if (curLocal?.editedWhileOffline && hasRealClassData(curLocal)) {
+        openOfflineConflictModal({
+          localState: curLocal,
+          remoteState: existingRemote,
+          classId,
+          onChooseServer: async () => {
+            await store.applyCloudSnapshot(existingRemote, { force: true, remoteUpdatedAt: remoteTime, classId });
+            store.wasFreshlyCreated = false;
+            setCloudHandshakeDone(true, remoteRev);
+            showToast({ title: '서버의 최신 학급 데이터를 불러왔습니다.', tone: 'plus' });
+          },
+          onChooseLocal: async () => {
+            setCloudHandshakeDone(true, remoteRev);
+            const res = await syncTeacherStateToCloud(store.getState());
+            if (res) await store.markCloudSynced(res.classId, res.rev, res.updatedAt);
+            store.wasFreshlyCreated = false;
+            showToast({ title: '이 기기의 오프라인 작업을 서버에 반영했습니다.', tone: 'plus' });
+          },
+        });
         return;
       }
 
-      // 2) 로컬은 실제 학급 데이터인데 서버는 초기 테스트 샘플(!remoteHasReal)만 들어 있으면: 로컬의 실제 학급 데이터로 서버 정상화
-      if (localHasReal && !remoteHasReal) {
-        setCloudHandshakeDone(true, remoteRev);
-        const res = await syncTeacherStateToCloud(store.getState());
-        if (res) await store.markCloudSynced(res.classId, res.rev, res.updatedAt);
-        store.wasFreshlyCreated = false;
-        return;
-      }
-
-      // 3) 양쪽 모두 실제 학급 데이터가 있는 경우:
-      //    - 이 PC가 이 학급코드와 처음 동기화하거나(!sameClassSyncedBefore),
-      //    - 이 PC에 미동기화 오프라인 수정이 없거나(!hasOfflineEdits),
-      //    - 서버 리비전이 더 앞서 있으면(remoteRev > localRev) -> 서버 데이터를 우선 보호!
-      const serverIsAhead = remoteRev > localRev;
-      if (!sameClassSyncedBefore || !hasOfflineEdits) {
-        await store.applyCloudSnapshot(existingRemote, { force: true, remoteUpdatedAt: remoteTime, classId });
-        store.wasFreshlyCreated = false;
-        setCloudHandshakeDone(true, remoteRev);
-        return;
-      }
-
-      if (serverIsAhead) {
-        const remoteCount = Array.isArray(existingRemote.students)
-          ? existingRemote.students.filter((s) => !s.trashed).length
-          : 0;
-        const useServer = confirm(
-          `다른 컴퓨터에서 저장한 최신 학급 데이터(학생 ${remoteCount}명)가 서버에 있습니다.\n` +
-          `[확인] 서버의 최신 데이터 불러오기 (권장)\n` +
-          `[취소] 이 컴퓨터의 데이터로 서버 덮어쓰기`
-        );
-        if (useServer) {
-          await store.applyCloudSnapshot(existingRemote, { force: true, remoteUpdatedAt: remoteTime, classId });
-          store.wasFreshlyCreated = false;
-          setCloudHandshakeDone(true, remoteRev);
-          return;
-        }
-      }
-
-      // 이 PC에서 오프라인으로 수정했고 서버가 변하지 않았거나 교사가 명시적으로 현재 PC 데이터를 선택한 경우만 업로드
-      setCloudHandshakeDone(true, remoteRev);
-      const res = await syncTeacherStateToCloud(store.getState());
-      if (res) await store.markCloudSynced(res.classId, res.rev, res.updatedAt);
+      await store.applyCloudSnapshot(existingRemote, { force: true, remoteUpdatedAt: remoteTime, classId });
       store.wasFreshlyCreated = false;
+      setCloudHandshakeDone(true, remoteRev);
       return;
     }
 
-    // 서버가 완전히 비어 있을 때: 실제 학급 데이터가 있을 때만 초기 업로드 (초기 테스트 샘플은 빈 서버에 선업로드하지 않음)
-    setCloudHandshakeDone(true, 0);
-    if (localHasReal) {
-      const res = await syncTeacherStateToCloud(store.getState());
-      if (res) await store.markCloudSynced(res.classId, res.rev, res.updatedAt);
-    }
+    // 서버가 완전히 비어 있는 최초 상태: 접속 시 자동 업로드하지 않고 교사가 첫 편집을 할 때 저장되도록 핸드셰이크만 완료
     store.wasFreshlyCreated = false;
+    setCloudHandshakeDone(true, 0);
   } catch (err) {
     console.warn('[CR2 Cloud] auto-connect skipped:', err);
+    window.dispatchEvent(new CustomEvent('class123:cloud-offline', { detail: { offline: true } }));
   }
 }
